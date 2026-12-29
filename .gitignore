@@ -1,0 +1,33 @@
+# Local build artifacts, databases, raw datasets, and compiled dictionaries
+data/raw/
+data/database/
+dist/
+build/
+tools/
+
+# Machine-specific paths and scraped upstream web snapshots / ontology dumps
+sources/ddk-path.txt
+sources/*
+!sources/Sources.txt
+!sources/datasets.txt
+!sources/urls.txt
+!sources/more.txt
+!sources/extra.txt
+
+# Scraped license webpages (keep plain-text notices / DATA_LICENSES.md)
+licenses/
+
+# Machine-path logs and large verbatim dictionary sample dumps
+reports/*.log
+reports/pilot.json
+reports/native.json
+reports/installed.json
+reports/sample-review.json
+reports/long-keys.txt
+
+# OS / Python / backup clutter
+.DS_Store
+__pycache__/
+*.pyc
+*.bak
+*.part

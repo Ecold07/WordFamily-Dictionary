@@ -1,0 +1,13 @@
+data/raw/ec.zip https://github.com/skywind3000/ECDICT/releases/download/1.0.28/ecdict-sqlite-28.zip
+data/raw/oewn.xml.gz https://en-word.net/static/english-wordnet-2026.xml.gz
+data/raw/zh1.jsonl https://kaikki.org/zhwiktionary/%E8%8B%B1%E8%AA%9E/kaikki.org-dictionary-%E8%8B%B1%E8%AA%9E.jsonl
+data/raw/zh2.jsonl https://kaikki.org/zhwiktionary/%E8%8B%B1%E8%AF%AD/kaikki.org-dictionary-%E8%8B%B1%E8%AF%AD.jsonl
+sources/seq https://raw.githubusercontent.com/The-Sequence-Ontology/SO-Ontologies/master/README.md
+sources/medrights https://medlineplus.gov/copyright.html
+sources/chebilic https://obofoundry.org/ontology/chebi.html
+sources/englist https://github.com/kbatsuren/MorphyNet/tree/master/eng
+sources/mlreadme https://raw.githubusercontent.com/hugomailhot/MorphoLex-en/master/README.md
+sources/mlref https://github.com/hugomailhot/MorphoLex-en
+sources/odread https://raw.githubusercontent.com/ahpxex/open-dictionary/main/README.md
+sources/ecpage https://github.com/skywind3000/ECDICT
+sources/ka_eng_headers https://kaikki.org/dictionary/English/index.html

@@ -1,0 +1,13 @@
+data/raw/distribution.jsonl.gz https://github.com/ahpxex/open-dictionary/releases/download/v2.0/distribution.jsonl.gz
+data/raw/ec.zip https://github.com/skywind3000/ECDICT/releases/download/1.0.28/ecdict-sqlite-28.zip
+data/raw/en.jsonl.gz https://kaikki.org/dictionary/English/kaikki.org-dictionary-English.jsonl.gz
+data/raw/eng.der https://raw.githubusercontent.com/kbatsuren/MorphyNet/master/eng/eng.derivational.v1.tsv
+data/raw/eng.inf https://raw.githubusercontent.com/kbatsuren/MorphyNet/master/eng/eng.inflectional.v1.tsv
+data/raw/mlex.xlsx https://raw.githubusercontent.com/hugomailhot/MorphoLex-en/master/MorphoLEX_en.xlsx
+data/raw/naer.csv https://opendata.naer.edu.tw/%E5%AD%B8%E8%A1%93%E5%90%8D%E8%A9%9E/%E5%9C%8B%E5%AE%B6%E6%95%99%E8%82%B2%E7%A0%94%E7%A9%B6%E9%99%A2-%E7%94%9F%E5%91%BD%E7%A7%91%E5%AD%B8%E5%AD%B8%E8%A1%93%E5%90%8D%E8%A9%9E.csv
+data/raw/oewn.xml.gz https://en-word.net/static/english-wordnet-2026.xml.gz
+data/raw/zh1.jsonl.gz https://kaikki.org/zhwiktionary/%E8%8B%B1%E8%AA%9E/kaikki.org-dictionary-%E8%8B%B1%E8%AA%9E.jsonl.gz
+data/raw/zh2.jsonl.gz https://kaikki.org/zhwiktionary/%E8%8B%B1%E8%AF%AD/kaikki.org-dictionary-%E8%8B%B1%E8%AF%AD.jsonl.gz
+data/raw/ncit.zip https://evs.nci.nih.gov/ftp1/NCI_Thesaurus/Thesaurus.FLAT.zip
+sources/go https://current.geneontology.org/ontology/go-basic.obo
+sources/so https://raw.githubusercontent.com/The-Sequence-Ontology/SO-Ontologies/master/Ontology_Files/so.obo
