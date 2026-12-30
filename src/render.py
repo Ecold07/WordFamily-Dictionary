@@ -4,7 +4,7 @@ sample='sample' in sys.argv
 home=Path('build/'+('pilot' if sample else 'full'));home.mkdir(exist_ok=True)
 tag='local.wordfamily.en-zh'+('.pilot' if sample else '')
 name='WordFamily 英汉词族深度词典'+(' · 试编' if sample else '')
-plist={'CFBundleName':name,'CFBundleDisplayName':name,'CFBundleIdentifier':tag,'CFBundleShortVersionString':'1.0','CFBundleDevelopmentRegion':'English','DCSDictionaryLanguages':[{'DCSDictionaryIndexLanguage':'en','DCSDictionaryDescriptionLanguage':'zh-Hans'}],'DCSDictionaryCopyright':'个人学习整合版 · ECDICT 1.0.28, Wiktionary contributors via Kaikki & Open Dictionary 2.0 (CC BY-SA 4.0), MorphyNet (CC BY-SA 3.0), MorphoLex (CC BY-NC-SA 4.0), Open English Wordnet 2026, NCI EVS, GO, SO, NAER. Source: MedlinePlus, National Library of Medicine. 详见包内 Sources.txt。'}
+plist={'CFBundleName':name,'CFBundleDisplayName':name,'CFBundleIdentifier':tag,'CFBundleShortVersionString':'1.0','CFBundleDevelopmentRegion':'English','DCSDictionaryUseSystemAppearance':True,'DCSDictionaryLanguages':[{'DCSDictionaryIndexLanguage':'en','DCSDictionaryDescriptionLanguage':'zh-Hans'}],'DCSDictionaryCopyright':'个人学习整合版 · ECDICT 1.0.28, Wiktionary contributors via Kaikki & Open Dictionary 2.0 (CC BY-SA 4.0), MorphyNet (CC BY-SA 3.0), MorphoLex (CC BY-NC-SA 4.0), Open English Wordnet 2026, NCI EVS, GO, SO, NAER. Source: MedlinePlus, National Library of Medicine. 详见包内 Sources.txt。'}
 (home/'Info.plist').write_bytes(plistlib.dumps(plist).replace(b'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',b''))
 Q=lambda s,*a:list(q(s,a))
 def tagrows(t,w,col='w'):return Q('select * from '+t+' where '+col+'=?',w)

@@ -49,8 +49,10 @@ run('build_key_index',bundle,'KeyText.index','finalkeys','10.11')
 run('build_reference_index',bundle,'EntryID.index','refids')
 run('/usr/bin/plutil','-convert','xml1','-o','rw.plist',info)
 run('make_readonly.pl',stdin='rw.plist',stdout=info)
-run('/usr/bin/plutil','-convert','binary1',info)
+meta=plistlib.loads(info.read_bytes())
+meta['DCSDictionaryUseSystemAppearance']=True
+info.write_bytes(plistlib.dumps(meta,fmt=plistlib.FMT_BINARY))
 shutil.copyfile(project/'templates/style.css',resources/'DefaultStyle.css')
 if (project/'sources/Sources.txt').exists():shutil.copyfile(project/'sources/Sources.txt',resources/'Sources.txt')
-meta=plistlib.loads(info.read_bytes());assert meta['CFBundleIdentifier'].startswith('local.wordfamily.')
+meta=plistlib.loads(info.read_bytes());assert meta['CFBundleIdentifier'].startswith('local.wordfamily.') and meta.get('DCSDictionaryUseSystemAppearance') is True
 print('done',bundle,time.ctime())
