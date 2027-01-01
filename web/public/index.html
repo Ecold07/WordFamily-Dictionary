@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      name="description"
+      content="WordFamily 英汉词族深度词典：构词拆解、交互式词族关系图、真人英美发音、学术论文真实语境、词根词缀库、论文划词与 Anki 导出。"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="WordFamily · 英汉词族深度词典" />
+    <meta
+      property="og:description"
+      content="把每一个英文词拆回词根、词缀与派生家族，连同真实学术论文语境与双语百科。"
+    />
+    <title>WordFamily · 英汉词族深度词典</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script defer src="/vendor/lucide.min.js"></script>
+    <script defer src="/vendor/cytoscape.min.js"></script>
+    <script defer src="/demo-data.js"></script>
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="#lookup" data-view="lookup" aria-label="WordFamily 首页">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H13v19H6.5A2.5 2.5 0 0 0 4 25.5Z" />
+              <path d="M24 6.5A2.5 2.5 0 0 0 21.5 4H15v19h6.5a2.5 2.5 0 0 1 2.5 2.5Z" />
+              <path d="M14 9V4" />
+              <circle cx="9" cy="11" r="1.4" fill="currentColor" stroke="none" />
+              <circle cx="19" cy="11" r="1.4" fill="currentColor" stroke="none" />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <strong>WordFamily</strong>
+            <small>词族词典</small>
+          </span>
+        </a>
+
+        <nav class="main-nav" aria-label="主导航">
+          <button type="button" class="nav-tab is-active" data-view="lookup">
+            <i data-lucide="search"></i><span>查词</span>
+          </button>
+          <button type="button" class="nav-tab" data-view="morphemes">
+            <i data-lucide="blocks"></i><span>词根词缀库</span>
+          </button>
+          <button type="button" class="nav-tab" data-view="reader">
+            <i data-lucide="scan-text"></i><span>论文划词</span>
+          </button>
+          <button type="button" class="nav-tab" data-view="wordbook">
+            <i data-lucide="bookmark-check"></i><span>生词本<span class="hide-xs"> &amp; 闪卡</span></span>
+            <em id="wordbookCount" class="nav-badge" hidden>0</em>
+          </button>
+        </nav>
+
+        <div class="topbar-actions">
+          <button type="button" class="icon-btn" id="openDownloads" aria-label="离线词典下载" title="下载离线版">
+            <i data-lucide="download"></i><span class="btn-label">离线下载</span>
+          </button>
+          <button type="button" class="icon-btn" id="themeToggle" aria-label="切换深浅色主题" title="切换深浅色">
+            <i data-lucide="moon" id="themeIcon"></i>
+          </button>
+          <a class="ext-link" href="https://encold.net/tools" title="返回工具实验室">工具实验室 ↗</a>
+        </div>
+      </div>
+    </header>
+
+    <div class="status-ribbon" id="statusRibbon" hidden>
+      <div class="container ribbon-inner">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="statusText">离线演示词库</span>
+        <button type="button" class="link-btn" id="ribbonDownloads">查看离线包 →</button>
+      </div>
+    </div>
+
+    <main class="container">
+      <!-- ==================== VIEW: LOOKUP ==================== -->
+      <section id="view-lookup" class="view">
+        <div class="search-hero" id="searchHero">
+          <div class="hero-copy" id="heroCopy">
+            <span class="eyebrow">OPEN ENGLISH–CHINESE MORPHOLOGY &amp; WORD-FAMILY</span>
+            <h1>看懂一个词，记住一整族。</h1>
+            <p class="hero-sub">
+              构词积木拆解 · 交互式词族关系图 · 真人英美发音 · 论文真实语境 · 双语百科
+            </p>
+          </div>
+
+          <form class="search-box" id="searchForm" autocomplete="off" role="search">
+            <i data-lucide="search" class="search-icon" aria-hidden="true"></i>
+            <input
+              id="searchInput"
+              type="search"
+              placeholder="输入英文词、变形词、词缀（bio- / -able）或中文（磷酸化）…"
+              aria-label="搜索单词、词缀或中文释义"
+              aria-autocomplete="list"
+              aria-controls="suggestList"
+              aria-expanded="false"
+            />
+            <kbd class="search-kbd" aria-hidden="true">⌘K</kbd>
+            <button type="submit" class="primary-btn">查询</button>
+            <div id="suggestList" class="suggest-list" role="listbox" hidden></div>
+          </form>
+
+          <div class="starter-row" id="starterRow">
+            <span class="starter-label">试试：</span>
+            <div class="chip-group">
+              <button type="button" class="chip" data-lookup="unpredictability">unpredictability</button>
+              <button type="button" class="chip" data-lookup="phosphorylation">phosphorylation</button>
+              <button type="button" class="chip" data-lookup="convert">convert</button>
+              <button type="button" class="chip" data-lookup="hydrophobic">hydrophobic</button>
+              <button type="button" class="chip" data-lookup="biochemistry">biochemistry</button>
+              <button type="button" class="chip" data-lookup="gene expression">gene expression</button>
+              <button type="button" class="chip" data-lookup="bio-">bio-</button>
+            </div>
+          </div>
+
+          <div class="recent-row" id="recentRow" hidden>
+            <span class="starter-label">最近：</span>
+            <div class="chip-group" id="recentChips"></div>
+          </div>
+        </div>
+
+        <div id="lookupWelcome" class="welcome-grid">
+          <article class="feature-card">
+            <div class="fc-icon teal"><i data-lucide="git-fork"></i></div>
+            <h3>交互式词族图谱</h3>
+            <p>基于 Cytoscape 绘制派生路径、直接派生与同族词，节点可点击跳转、缩放与切换布局。</p>
+          </article>
+          <article class="feature-card">
+            <div class="fc-icon blue"><i data-lucide="file-text"></i></div>
+            <h3>真实学术论文语境</h3>
+            <p>按需拉取 Europe PMC 与 OpenAlex 开放获取论文摘要片段，高亮目标词并附 DOI 直达。</p>
+          </article>
+          <article class="feature-card">
+            <div class="fc-icon amber"><i data-lucide="volume-2"></i></div>
+            <h3>真人发音 + 搭配 + 百科</h3>
+            <p>联动 Free Dictionary API、Datamuse 与中英文维基百科，离线时自动回退浏览器语音朗读。</p>
+          </article>
+          <article class="feature-card">
+            <div class="fc-icon rose"><i data-lucide="layers"></i></div>
+            <h3>生词本、闪卡与 Anki</h3>
+            <p>本地保存收藏与复习进度，内置翻转闪卡复习模式，一键导出标准 Anki TSV 词族卡片。</p>
+          </article>
+        </div>
+
+        <div id="entryStage" class="entry-stage" hidden></div>
+      </section>
+
+      <!-- ==================== VIEW: MORPHEMES ==================== -->
+      <section id="view-morphemes" class="view" hidden>
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">MORPHEME EXPLORER</span>
+            <h2>词根词缀库</h2>
+            <p>收录 122 个高频前缀、后缀与生医科学组合形式，点击查看中文含义及关联派生词族。</p>
+          </div>
+          <div class="filter-search">
+            <i data-lucide="search" aria-hidden="true"></i>
+            <input id="morphemeSearch" type="search" placeholder="筛选词根、词缀或含义（如 bio / 糖 / 否定）…" aria-label="筛选词根词缀" />
+          </div>
+        </div>
+        <div class="seg-tabs" id="morphemeCats" role="tablist"></div>
+        <div class="morpheme-layout">
+          <div class="morpheme-grid" id="morphemeGrid"></div>
+          <aside class="morpheme-detail card" id="morphemeDetail" hidden></aside>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW: READER ==================== -->
+      <section id="view-reader" class="view" hidden>
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">ABSTRACT &amp; SENTENCE READER</span>
+            <h2>论文划词分析</h2>
+            <p>粘贴英文摘要或段落，自动标注词库命中词与屈折原形，点击高亮词弹出构词拆分与释义。</p>
+          </div>
+          <div class="sample-btns">
+            <button type="button" class="ghost-btn" data-sample="bio">载入生医示例</button>
+            <button type="button" class="ghost-btn" data-sample="ml">载入 AI 示例</button>
+          </div>
+        </div>
+        <div class="reader-layout">
+          <div class="reader-main">
+            <textarea
+              id="readerInput"
+              rows="5"
+              placeholder="在此粘贴一段英文论文摘要、实验描述或新闻段落…"
+              aria-label="粘贴英文文本进行划词分析"
+            ></textarea>
+            <div class="reader-actions">
+              <button type="button" class="primary-btn" id="analyzeBtn">
+                <i data-lucide="sparkles"></i>分析并高亮
+              </button>
+              <button type="button" class="ghost-btn" id="clearReaderBtn">清空</button>
+              <span class="muted-meta" id="readerStats"></span>
+            </div>
+            <div class="card reader-output" id="readerOutput" hidden></div>
+          </div>
+          <aside class="card reader-inspector" id="readerInspector">
+            <div class="inspector-empty">
+              <i data-lucide="mouse-pointer-click"></i>
+              <p>点击左侧高亮的英文单词，在这里查看构词拆分、词性与核心释义。</p>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW: WORDBOOK ==================== -->
+      <section id="view-wordbook" class="view" hidden>
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">PERSONAL STUDY WORKSPACE</span>
+            <h2>生词本 &amp; 闪卡复习</h2>
+            <p>数据仅保存在你的浏览器本地（localStorage），无需登录即可随时复习或导出 Anki。</p>
+          </div>
+          <div class="sample-btns">
+            <button type="button" class="primary-btn" id="startFlashcardsBtn">
+              <i data-lucide="play"></i>开始闪卡复习
+            </button>
+            <button type="button" class="ghost-btn" id="exportAnkiBtn">
+              <i data-lucide="file-spreadsheet"></i>导出 Anki TSV
+            </button>
+            <button type="button" class="ghost-btn" id="exportJsonBtn">备份 JSON</button>
+            <label class="ghost-btn file-label">
+              导入 JSON<input type="file" id="importJsonInput" accept="application/json,.json" hidden />
+            </label>
+          </div>
+        </div>
+
+        <div class="seg-tabs" id="wordbookFilters">
+          <button type="button" class="seg-btn is-active" data-wb="all">全部收藏</button>
+          <button type="button" class="seg-btn" data-wb="new">待掌握</button>
+          <button type="button" class="seg-btn" data-wb="learning">熟悉</button>
+          <button type="button" class="seg-btn" data-wb="mastered">已掌握</button>
+          <button type="button" class="seg-btn" data-wb="history">查词历史</button>
+        </div>
+
+        <div id="flashcardPanel" class="flashcard-panel card" hidden></div>
+        <div id="wordbookList" class="wordbook-grid"></div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div>
+          <strong>WordFamily 英汉词族深度词典</strong>
+          <p>
+            纯开源可分发构建（CC BY / CC BY-SA 4.0 / OGDL 1.0），数据来源含 Open Dictionary 2.0（部分释义与例句含机器生成内容）、Wiktionary、Open English Wordnet、MorphyNet、NAER、NCIt、GO、SO 及编校语素表；不包含 MorphoLEX 与 ECDICT。
+          </p>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/Ecold07/WordFamily-Dictionary" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
+          <a href="https://github.com/Ecold07/WordFamily-Dictionary/blob/main/DATA_LICENSES.md" target="_blank" rel="noopener noreferrer">数据许可</a>
+          <a href="https://encold.net/tools" target="_blank" rel="noopener noreferrer">工具实验室</a>
+        </div>
+      </div>
+    </footer>
+
+    <!-- ==================== MODAL: OFFLINE DOWNLOADS ==================== -->
+    <div id="downloadModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="downloadModalTitle">
+      <div class="modal-card">
+        <div class="modal-head">
+          <div>
+            <span class="eyebrow">OFFLINE PACKAGES</span>
+            <h2 id="downloadModalTitle">跨平台离线词典下载</h2>
+          </div>
+          <button type="button" class="icon-btn" id="closeDownloads" aria-label="关闭窗口">
+            <i data-lucide="x"></i>
+          </button>
+        </div>
+        <p class="modal-desc">
+          全部离线包采用 <strong>纯开源合规子集（CC BY-SA 4.0）</strong> 构建，通过 GitHub Releases 免费托管分发。
+        </p>
+        <div class="download-grid">
+          <a class="dl-card" id="dlMdx" href="https://github.com/Ecold07/WordFamily-Dictionary/releases" target="_blank" rel="noopener noreferrer">
+            <div class="dl-icon teal"><i data-lucide="smartphone"></i></div>
+            <div>
+              <h3>MDX 通用包</h3>
+              <p>适配欧路词典、GoldenDict-ng、MDict，覆盖 Windows / macOS / iOS / Android / Linux。</p>
+              <span class="dl-cta">前往 Releases ↗</span>
+            </div>
+          </a>
+          <a class="dl-card" id="dlYomitan" href="https://github.com/Ecold07/WordFamily-Dictionary/releases" target="_blank" rel="noopener noreferrer">
+            <div class="dl-icon blue"><i data-lucide="globe"></i></div>
+            <div>
+              <h3>Yomitan 浏览器扩展包</h3>
+              <p>Chrome / Edge / Firefox 阅读 Nature、PubMed、arXiv 或 PDF 时悬停即查词族与构词。</p>
+              <span class="dl-cta">前往 Releases ↗</span>
+            </div>
+          </a>
+          <a class="dl-card" id="dlStardict" href="https://github.com/Ecold07/WordFamily-Dictionary/releases" target="_blank" rel="noopener noreferrer">
+            <div class="dl-icon amber"><i data-lucide="book-open"></i></div>
+            <div>
+              <h3>StarDict 阅读器包</h3>
+              <p>适配 Kindle / KoReader 墨水屏阅读器及开源本地查词软件。</p>
+              <span class="dl-cta">前往 Releases ↗</span>
+            </div>
+          </a>
+          <a class="dl-card" id="dlMacos" href="https://github.com/Ecold07/WordFamily-Dictionary#从零构建与安装" target="_blank" rel="noopener noreferrer">
+            <div class="dl-icon rose"><i data-lucide="laptop"></i></div>
+            <div>
+              <h3>macOS 原生词典自建</h3>
+              <p>支持 Force Click 重按与 Control–Command–D 快捷弹窗，附一键构建脚本与暗色主题。</p>
+              <span class="dl-cta">查看构建指南 ↗</span>
+            </div>
+          </a>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

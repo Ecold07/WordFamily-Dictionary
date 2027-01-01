@@ -31,3 +31,9 @@ __pycache__/
 *.pyc
 *.bak
 *.part
+
+# Web backend generated chunks, wrangler state, and public release bundles
+web/.wrangler/
+web/d1/*.sql.gz
+web/d1/chunks/
+dist-open/

@@ -1,0 +1,7 @@
+Vendored Client Libraries
+
+1. cytoscape.min.js — Cytoscape.js (https://js.cytoscape.org/)
+   License: MIT License (https://github.com/cytoscape/cytoscape.js/blob/master/LICENSE)
+
+2. lucide.min.js — Lucide Icons (https://lucide.dev/)
+   License: ISC License (https://github.com/lucide-icons/lucide/blob/main/LICENSE)
