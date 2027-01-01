@@ -281,6 +281,31 @@ test("papers merges the two sources, normalizes DOI and keeps a relevant snippet
   assert.ok(upstream.every(({ init }) => init.headers["User-Agent"].includes("WordFamily/") && init.signal instanceof AbortSignal));
 });
 
+test("papers strips dirty HTML tags, filters attribute-only false hits, and snaps snippets to word boundaries", async () => {
+  mockFetch(url => url.host === "www.ebi.ac.uk" ?
+    Response.json({ resultList: { result: [
+      {
+        title: '<span class="word"><span class="changedDisabled">Ferrous <span class="word">Ion Seed Priming',
+        abstractText: '<span class="word">Rice root imaging &amp; DNA <span class="word">analysis</span>',
+        doi: "10.1000/dirty",
+      },
+      {
+        title: "<i>In vitro</i> H<sub>2</sub>O &amp; children&#39;s word learning",
+        abstractText: "Long intro sentence designed carefully to push the start offset past the middle of a term boundary watch fifth and sixth graders were administered measures of word reading, arithmetic fluency, and mathematical problems across elementary school classrooms today.",
+        doi: "10.1000/clean",
+      },
+    ] } }) :
+    Response.json({ results: [] }));
+  const data = await api("enrich?w=word&type=papers");
+  assert.equal(data.items.length, 1);
+  const item = data.items[0];
+  assert.equal(item.title, "In vitro H2O & children's word learning");
+  assert.doesNotMatch(item.title, /<|&amp;|&#39;/);
+  assert.doesNotMatch(item.snippet, /^…(?:tch|ch|h)\s/);
+  assert.match(item.snippet, /^…[a-zA-Z]+ /);
+  assert.match(item.snippet, /word reading/);
+});
+
 test("an upstream HTTP error preserves the other provider's response", async () => {
   mockFetch(url => url.host === "api.openalex.org" ? Response.json({ results: [{ title: "Only result" }] })
     : new Response(null, { status: 503 }));

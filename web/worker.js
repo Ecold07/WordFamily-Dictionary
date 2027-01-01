@@ -354,11 +354,48 @@ function https(value, hosts) {
   return null;
 }
 
+function decodeEntities(s) {
+  return s
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => {
+      const cp = parseInt(h, 16);
+      return cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&#(\d+);/g, (_, d) => {
+      const cp = parseInt(d, 10);
+      return cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+}
+
+function cleanHtml(raw) {
+  return decodeEntities(text(raw))
+    .replace(/<\/?(?:p|div|br|li|tr|td|th|h[1-6])\b[^>]*>/gi, " ")
+    .replace(/<\/?[a-zA-Z!][a-zA-Z0-9:-]*(?:\s[^>]*)?\/?>/g, "")
+    .replace(/<[a-zA-Z][a-zA-Z0-9:-]*(?:\s[^>]*)?$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function snippet(raw, word) {
-  const s = text(raw).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-  const start = Math.max(0, s.toLowerCase().indexOf(word.toLowerCase()) - 85);
-  const end = start + 210;
-  return (start ? "…" : "") + s.slice(start, end) + (end < s.length ? "…" : "");
+  const s = cleanHtml(raw);
+  if (!s) return "";
+  const idx = s.toLowerCase().indexOf(word.toLowerCase());
+  let start = idx < 0 ? 0 : Math.max(0, idx - 85);
+  if (start > 0 && s[start - 1] !== " ") {
+    const sp = s.indexOf(" ", start);
+    if (sp !== -1 && (idx < 0 || sp < idx)) start = sp + 1;
+  }
+  let end = Math.min(s.length, start + 210);
+  if (end < s.length && s[end] !== " ") {
+    const sp = s.lastIndexOf(" ", end);
+    if (sp > start + 40 && (idx < 0 || sp >= idx + word.length)) end = sp;
+  }
+  return (start > 0 ? "…" : "") + s.slice(start, end) + (end < s.length ? "…" : "");
 }
 
 async function papers(word, get, env) {
@@ -371,12 +408,21 @@ async function papers(word, get, env) {
     }, env.OPENALEX_API_KEY ? { Authorization: "Bearer " + env.OPENALEX_API_KEY } : {}),
   ]);
   const items = [], seen = new Set();
+  const wl = word.toLowerCase();
   for (const [source, results] of [
     ["Europe PMC", pmc?.resultList?.result], ["OpenAlex", alex?.results],
   ]) {
     for (const p of list(results)) {
-      const title = text(p?.title);
+      const rawTitle = text(p?.title);
+      const rawAbs = text(p?.abstractText);
+      const title = cleanHtml(rawTitle);
       if (!title) continue;
+      const abs = cleanHtml(rawAbs);
+      if (/<[^>]+>|&lt;\/?[a-zA-Z]/i.test(rawTitle + rawAbs)) {
+        const rawCombined = (rawTitle + " " + rawAbs).toLowerCase();
+        const cleanCombined = (title + " " + abs).toLowerCase();
+        if (rawCombined.includes(wl) && !cleanCombined.includes(wl)) continue;
+      }
       const doi = text(p.doi).replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "");
       const id = (doi || title).toLowerCase();
       if (seen.has(id)) continue;
@@ -387,8 +433,8 @@ async function papers(word, get, env) {
       else if (p.id) url = "https://europepmc.org/article/MED/" + encodeURIComponent(p.id);
       const citations = p.citedByCount ?? p.cited_by_count;
       items.push({
-        title, snippet: snippet(p.abstractText, word),
-        journal: text(p.journalTitle || p.journalInfo?.journal?.title || p.primary_location?.source?.display_name),
+        title, snippet: snippet(abs, word),
+        journal: cleanHtml(p.journalTitle || p.journalInfo?.journal?.title || p.primary_location?.source?.display_name),
         year: Number(p.pubYear || p.publication_year) || null,
         citations: citations == null ? null : Number(citations), doi, url, source,
       });
@@ -490,7 +536,7 @@ async function api(url, env, ctx) {
   const key = new URL(url.origin + route);
   // Isolate cached responses across data/format revisions. Ignore any
   // client-supplied cache version, IP or unrelated query parameters.
-  key.searchParams.set("v", env.DICT_CACHE_VERSION || "open-core-v1");
+  key.searchParams.set("v", env.DICT_CACHE_VERSION || "open-core-v2");
   let handle;
   if (route === "/api/dict/stats") {
     handle = async () => {
