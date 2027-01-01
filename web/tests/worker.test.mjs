@@ -3,7 +3,9 @@
 import { after, afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../worker.js";
 
@@ -387,4 +389,107 @@ test("static assets work and storage failures do not leak implementation details
   const error = await request("/api/dict/stats", {}, { DICT_DB: null });
   assert.equal(error.status, 503);
   assert.deepEqual(await error.json(), { error: "unavailable" });
+});
+
+test("static shard backend serves all 6 routes without D1 and blocks /_data/*", async t => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "wf-shards-test-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  const sqlitePath = join(tmpDir, "seed.sqlite");
+  const shardDir = join(tmpDir, "shards");
+  const seedDb = new DatabaseSync(sqlitePath);
+  seedDb.exec(read("../d1/schema.sql"));
+  seedDb.exec(seed);
+  seedDb.close();
+
+  execFileSync(
+    process.platform === "win32" ? "python" : "python3",
+    ["-B", "export_static_shards.py", "--input", sqlitePath, "--out", shardDir],
+    { cwd: new URL("../../scripts/", import.meta.url) },
+  );
+
+  const staticAssets = {
+    async fetch(req) {
+      const p = new URL(req.url).pathname;
+      if (p.startsWith("/_data/")) {
+        const fp = join(shardDir, p.slice("/_data/".length));
+        if (!fp.startsWith(shardDir) || !existsSync(fp)) return new Response("not found", { status: 404 });
+        return new Response(readFileSync(fp), { headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("static ui");
+    },
+  };
+  const staticEnv = {
+    DICT_LIMIT: { async limit() { return { success: true }; } },
+    ASSETS: staticAssets,
+  };
+  async function sreq(path, expectedStatus = 200) {
+    const req = new Request("https://wordfamily.encold.net" + path, {
+      headers: { "CF-Connecting-IP": "192.0.2.2" },
+    });
+    const res = await worker.fetch(req, staticEnv);
+    const data = await res.json();
+    assert.equal(res.status, expectedStatus, `${path}: ${JSON.stringify(data).slice(0, 200)}`);
+    return data;
+  }
+
+  // Block direct access to internal shard files
+  assert.equal((await worker.fetch(new Request("https://wordfamily.encold.net/_data/stats.json"), staticEnv)).status, 404);
+
+  // Stats
+  const stats = await sreq("/api/dict/stats");
+  assert.equal(stats.mode, "live");
+  assert.equal(stats.profile, "open");
+  assert.equal(stats.tier, "core");
+  assert.equal(stats.entries, db.prepare("SELECT count(*) AS n FROM entries_doc").get().n);
+  assert.equal(stats.morphemes, 122);
+
+  // Entry lookups (exact, case, phrase, alias, English-only, 404 suggestions)
+  const unpred = await sreq("/api/dict/entry?w=unpredictability");
+  assert.deepEqual(unpred.core[0], { pos: "n.", gloss: "不可预测性", src: "WF" });
+  assert.deepEqual(unpred.morphemes.map(m => m.part), ["un-", "predict", "-able", "-ity"]);
+  assert.ok(unpred.family.peers.includes("predictor"));
+  assert.equal((await sreq("/api/dict/entry?w=PrEdICt")).headword, "predict");
+  assert.equal((await sreq("/api/dict/entry?w=gene%20expression")).core[0].gloss, "基因表达");
+  const alias = await sreq("/api/dict/entry?w=PreDicTors");
+  assert.equal(alias.headword, "predictor");
+  assert.equal(alias.matchedFrom, "PreDicTors");
+  const glyc = await sreq("/api/dict/entry?w=glycemia");
+  assert.ok(glyc.core[0].gloss && glyc.sources.includes(glyc.core[0].src));
+  const missing = await sreq("/api/dict/entry?w=unpred", 404);
+  assert.ok(missing.suggestions.includes("unpredictable"));
+
+  // Suggest (1-char, 2-char, 3+-char, affix, alias, Chinese, missing, limit clamp)
+  assert.ok((await sreq("/api/dict/suggest?q=p")).items.length > 0);
+  assert.ok((await sreq("/api/dict/suggest?q=pr")).items.some(i => i.w.toLowerCase().startsWith("pr")));
+  const pref = await sreq("/api/dict/suggest?q=Unpred");
+  assert.ok(pref.items.every(i => i.w.toLowerCase().startsWith("unpred")));
+  assert.ok(pref.items.some(i => i.w === "unpredictability" && i.hasFamily && i.hasSeg));
+  for (const s of ["bio-", "-able"]) {
+    const m = (await sreq("/api/dict/suggest?q=" + s)).items[0];
+    assert.equal(m.kind, "morpheme");
+    assert.equal(m.target, s);
+  }
+  const sAlias = (await sreq("/api/dict/suggest?q=studies")).items.find(i => i.kind === "alias");
+  assert.equal(sAlias.target, "study");
+  const zh = await sreq("/api/dict/suggest?q=%E7%A3%B7%E9%85%B8%E5%8C%96");
+  assert.ok(zh.items.some(i => i.w === "phosphorylation"));
+  assert.ok(zh.items.some(i => i.w === "dephosphorylation"));
+  assert.deepEqual((await sreq("/api/dict/suggest?q=%E9%BE%98")).items, []);
+  assert.ok((await sreq("/api/dict/suggest?q=p&limit=999")).items.length <= 25);
+
+  // Morphemes & single morpheme
+  const parts = await sreq("/api/dict/morphemes");
+  assert.equal(parts.items.length, 122);
+  const bio = await sreq("/api/dict/morpheme?m=BIO-");
+  assert.equal(bio.gloss, "生命；生物");
+  assert.ok(bio.members.some(x => x.w === "bioinformatics"));
+  await sreq("/api/dict/morpheme?m=nothing-", 404);
+
+  // Wiki enrichment Chinese hint works without D1
+  mockFetch(url => url.host === "en.wikipedia.org"
+    ? Response.json({ title: "Glycolysis", extract: "English" })
+    : Response.json({ title: "糖酵解", extract: "中文" }));
+  const wikiData = await sreq("/api/dict/enrich?w=glycolysis&type=wiki");
+  assert.equal(wikiData.zh.title, "糖酵解");
+  assert.ok(upstream.some(({ u }) => decodeURIComponent(u.pathname).endsWith("/糖酵解")));
 });

@@ -2,6 +2,187 @@
 const DAY = "public, max-age=86400, s-maxage=86400";
 const AGENT = "WordFamily/1.0 (https://wordfamily.encold.net/; https://github.com/Ecold07/WordFamily-Dictionary)";
 const BOT = /scrapy|sqlmap|nikto|masscan|zgrab|dirbuster|gobuster|bytespider|httrack|python-requests|go-http-client|semrushbot|ahrefsbot|mj12bot|dotbot|petalbot|claudebot|gptbot|curl\/|wget\//i;
+const UTF8 = new TextEncoder();
+const HAN_ALL = /[\u3400-\u9fff]/gu;
+const ASSET_CACHE = new WeakMap();
+const ENTRY_MASK = 2047;
+const SMALL_MASK = 255;
+
+function fnv1a32(str) {
+  let h = 0x811c9dc5;
+  for (const b of UTF8.encode(str)) {
+    h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+function hexUtf8(str) {
+  let out = "";
+  for (const b of UTF8.encode(str)) out += b.toString(16).padStart(2, "0");
+  return out;
+}
+
+async function assetJson(env, relPath) {
+  const res = await env.ASSETS.fetch(new Request("https://assets.local/_data/" + relPath));
+  if (!res.ok) return null;
+  return res.json();
+}
+
+async function cachedAssetJson(env, relPath) {
+  let store = ASSET_CACHE.get(env.ASSETS);
+  if (!store) {
+    store = new Map();
+    ASSET_CACHE.set(env.ASSETS, store);
+  }
+  if (store.has(relPath)) return store.get(relPath);
+  const promise = assetJson(env, relPath).catch(() => null);
+  store.set(relPath, promise);
+  const val = await promise;
+  if (val === null) store.delete(relPath);
+  return val;
+}
+
+async function staticDoc(env, key) {
+  const bucket = (fnv1a32(key) & ENTRY_MASK).toString(16).padStart(3, "0");
+  const map = await assetJson(env, `e/${bucket}.json`);
+  return map && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+}
+
+async function staticAlias(env, key) {
+  const bucket = (fnv1a32(key) & SMALL_MASK).toString(16).padStart(2, "0");
+  const map = await assetJson(env, `a/${bucket}.json`);
+  return map && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+}
+
+function tupleSuggestion(tup, from = null) {
+  const [hw, zh, pos, flags] = tup;
+  return {
+    w: from || hw,
+    zh,
+    pos,
+    kind: from ? "alias" : (flags & 4) ? "morpheme" : "word",
+    target: hw,
+    hasFamily: Boolean(flags & 2),
+    hasSeg: Boolean(flags & 1),
+  };
+}
+
+function priorExact(rows, k) {
+  const exact = [];
+  const rest = [];
+  for (const r of rows) {
+    if (r[0].toLowerCase() === k) exact.push(r);
+    else rest.push(r);
+  }
+  return exact.concat(rest);
+}
+
+async function staticSuggest(env, query, n) {
+  const k = query.toLowerCase();
+  const hanMatches = k.match(HAN_ALL);
+  if (hanMatches) {
+    const zhot = (await cachedAssetJson(env, "zhot.json")) || {};
+    let chosen = hanMatches[0];
+    let bestCount = Infinity;
+    for (const ch of new Set(hanMatches)) {
+      if (!Object.prototype.hasOwnProperty.call(zhot, ch)) {
+        chosen = ch;
+        bestCount = -1;
+        break;
+      }
+      if (zhot[ch] < bestCount) {
+        chosen = ch;
+        bestCount = zhot[ch];
+      }
+    }
+    const cp = chosen.codePointAt(0);
+    let rows;
+    if (bestCount === -1) {
+      const bucket = (cp & SMALL_MASK).toString(16).padStart(2, "0");
+      const map = await assetJson(env, `z/${bucket}.json`);
+      rows = (map && map[chosen]) || [];
+    } else {
+      rows = (await assetJson(env, `zh/${cp.toString(16)}.json`)) || [];
+    }
+    const exact = [];
+    const partial = [];
+    for (const r of rows) {
+      if (r[1] === k) exact.push(r);
+      else if (r[1].includes(k)) partial.push(r);
+      if (exact.length >= n) break;
+    }
+    return exact.concat(partial).slice(0, n).map((r) => tupleSuggestion(r));
+  }
+
+  const chars = Array.from(k);
+  const prefixTask = (async () => {
+    if (chars.length === 1) {
+      const s1 = (await cachedAssetJson(env, "s1.json")) || {};
+      return priorExact(s1[k] || [], k);
+    }
+    const p2 = chars.slice(0, 2).join("");
+    const s2 = await assetJson(env, `s2/${hexUtf8(p2)}.json`);
+    if (!s2) return [];
+    if (chars.length === 2) {
+      return priorExact(s2.s ? s2.top || [] : s2.r || [], k);
+    }
+    let pool;
+    if (s2.s) {
+      const p3 = chars.slice(0, 3).join("");
+      const s3 = await assetJson(env, `s3/${hexUtf8(p3)}.json`);
+      pool = s3?.r || [];
+    } else {
+      pool = s2.r || [];
+    }
+    return priorExact(pool.filter((r) => r[0].toLowerCase().startsWith(k)), k);
+  })();
+
+  const [rows, alias] = await Promise.all([prefixTask, staticAlias(env, k)]);
+  const items = rows.slice(0, n).map((r) => tupleSuggestion(r));
+  if (alias) {
+    const [, hw, zh, pos, flags, score] = alias;
+    const first = rows[0];
+    const keepFirst = first && (first[0].toLowerCase() === k || first[4] > score);
+    items.splice(keepFirst ? 1 : 0, 0, tupleSuggestion([hw, zh, pos, flags, score], query));
+  }
+  return items.slice(0, n);
+}
+
+async function staticLookup(env, word) {
+  const k = word.toLowerCase();
+  const direct = await staticDoc(env, k);
+  if (direct) return json(entry(direct));
+  const alias = await staticAlias(env, k);
+  if (alias) {
+    const targetDoc = await staticDoc(env, alias[0]);
+    if (targetDoc) return json(entry(targetDoc, word));
+  }
+  let items = await staticSuggest(env, word, 6);
+  const chars = Array.from(word);
+  if (!items.length && chars.length > 2) {
+    items = await staticSuggest(env, chars.slice(0, Math.min(3, chars.length - 1)).join(""), 6);
+  }
+  return json({ error: "not_found", query: word, suggestions: [...new Set(items.map((i) => i.target))] }, 404);
+}
+
+async function staticMorphemes(env) {
+  const data = await assetJson(env, "morphemes.json");
+  if (!data) return json({ error: "unavailable" }, 503);
+  return json(data);
+}
+
+async function staticMorpheme(env, part, n) {
+  const h = fnv1a32(part).toString(16).padStart(8, "0");
+  const data = await assetJson(env, `m/${h}.json`);
+  if (!data || data.part !== part) return json({ error: "not_found", query: part }, 404);
+  return json({
+    part: data.part,
+    kind: data.kind,
+    category: data.category,
+    gloss: data.gloss,
+    members: data.members.slice(0, n).map(([w, zh, hf]) => ({ w, zh, hasFamily: Boolean(hf) })),
+  });
+}
 
 function json(body, status = 200, extra = {}) {
   return new Response(JSON.stringify(body), {
@@ -71,7 +252,7 @@ function family(doc) {
 }
 
 function entry(row, matchedFrom = null) {
-  const d = JSON.parse(row.payload_json);
+  const d = typeof row.payload_json === "string" ? JSON.parse(row.payload_json) : row;
   // English-only entries still need a useful heading, flashcard and note.
   // Preserve scientific identifiers in enDefs even after promotion.
   const enDefs = d.enDefs || [];
@@ -240,8 +421,14 @@ async function wiki(word, get, env) {
   async function chinese() {
     let hint;
     try {
-      const row = await statement(env.DICT_DB, "SELECT zh_brief FROM entries_doc WHERE w_lower=?", word.toLowerCase()).first();
-      hint = row?.zh_brief.split(/[；;，,（(]/)[0].replace(/[[\]]/g, "").trim();
+      if (env.DICT_DB) {
+        const row = await statement(env.DICT_DB, "SELECT zh_brief FROM entries_doc WHERE w_lower=?", word.toLowerCase()).first();
+        hint = row?.zh_brief.split(/[；;，,（(]/)[0].replace(/[[\]]/g, "").trim();
+      } else {
+        const doc = await staticDoc(env, word.toLowerCase());
+        const zh = doc?.core?.[0]?.gloss || "";
+        hint = zh.split(/[；;，,（(]/)[0].replace(/[[\]]/g, "").trim();
+      }
     } catch {}
     return summary("zh", hint || word);
   }
@@ -307,6 +494,10 @@ async function api(url, env, ctx) {
   let handle;
   if (route === "/api/dict/stats") {
     handle = async () => {
+      if (!db) {
+        const stats = await assetJson(env, "stats.json");
+        return stats ? json(stats) : json({ error: "unavailable" }, 503);
+      }
       const row = await statement(db, "SELECT value FROM meta WHERE key='stats'").first();
       if (!row) return json({ error: "unavailable" }, 503);
       const stats = JSON.parse(row.value);
@@ -314,7 +505,7 @@ async function api(url, env, ctx) {
       return json(stats);
     };
   } else if (route === "/api/dict/morphemes") {
-    handle = () => morphemes(db);
+    handle = () => (db ? morphemes(db) : staticMorphemes(env));
   } else {
     const param = {
       "/api/dict/entry": "w", "/api/dict/morpheme": "m",
@@ -328,7 +519,7 @@ async function api(url, env, ctx) {
     }
     key.searchParams.set(param, q);
     if (route === "/api/dict/entry") {
-      handle = () => lookup(db, q);
+      handle = () => (db ? lookup(db, q) : staticLookup(env, q));
     } else if (route === "/api/dict/enrich") {
       const type = p.get("type");
       if (!providers.has(type) || [...raw].length > 80 || /\p{Nd}{8}/u.test(q) ||
@@ -341,8 +532,9 @@ async function api(url, env, ctx) {
       const isSuggest = param === "q";
       const n = isSuggest ? limit(p.get("limit"), 12, 25) : limit(p.get("limit"), 60, 120);
       key.searchParams.set("limit", n);
-      handle = isSuggest ? async () => json({ query: q, items: await suggest(db, q, n) })
-                         : () => morpheme(db, q.toLowerCase(), n);
+      handle = isSuggest
+        ? async () => json({ query: q, items: await (db ? suggest(db, q, n) : staticSuggest(env, q, n)) })
+        : () => (db ? morpheme(db, q.toLowerCase(), n) : staticMorpheme(env, q.toLowerCase(), n));
     }
   }
 
@@ -373,6 +565,9 @@ export default {
       }
       if (probe(url.pathname) || BOT.test(request.headers.get("User-Agent") || "")) {
         return json({ error: "forbidden" }, 403);
+      }
+      if (url.pathname.startsWith("/_data/")) {
+        return json({ error: "not_found" }, 404);
       }
       if (!isApi) {
         const asset = await env.ASSETS.fetch(request);

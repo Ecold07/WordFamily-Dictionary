@@ -36,4 +36,5 @@ __pycache__/
 web/.wrangler/
 web/d1/*.sql.gz
 web/d1/chunks/
+web/public/_data/
 dist-open/
