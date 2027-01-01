@@ -831,8 +831,8 @@
             <div class="block-title"><span>词族脉络</span></div>
             ${fam.parents?.length ? `<div class="kv-row"><span class="kv-label">基础词</span><div class="chip-group">${fam.parents.map((p) => `<button type="button" class="chip" data-lookup="${esc(p.w)}">${esc(p.w)}${p.gloss ? ` <small>${esc(p.gloss)}</small>` : ""}</button>`).join("")}</div></div>` : ""}
             ${fam.path?.length > 2 ? `<div class="kv-row"><span class="kv-label">派生路径</span><div class="path-row">${fam.path.map((p, i) => `${i > 0 ? '<span class="path-arrow">→</span>' : ""}<button type="button" class="chip ${p === e.headword ? "blue" : ""}" data-lookup="${esc(p)}">${esc(p)}</button>`).join("")}</div></div>` : ""}
-            ${fam.children?.length ? `<div class="kv-row"><span class="kv-label">直接派生</span><div class="chip-group">${fam.children.map((c) => `<button type="button" class="chip" data-lookup="${esc(c.w)}">${esc(c.w)}</button>`).join("")}</div></div>` : ""}
-            ${fam.peers?.length ? `<div class="kv-row"><span class="kv-label">同族词汇</span><div class="chip-group">${fam.peers.map((p) => `<button type="button" class="chip" data-lookup="${esc(p.w)}">${esc(p.w)}</button>`).join("")}</div></div>` : ""}
+            ${fam.children?.length ? `<div class="kv-row"><span class="kv-label">直接派生</span><div class="chip-group">${fam.children.map((c) => { const w = typeof c === "string" ? c : c.w; return `<button type="button" class="chip" data-lookup="${esc(w)}">${esc(w)}</button>`; }).join("")}</div></div>` : ""}
+            ${fam.peers?.length ? `<div class="kv-row"><span class="kv-label">同族词汇</span><div class="chip-group">${fam.peers.map((p) => { const w = typeof p === "string" ? p : p.w; return `<button type="button" class="chip" data-lookup="${esc(w)}">${esc(w)}</button>`; }).join("")}</div></div>` : ""}
           </div>`
         : "";
 
@@ -847,6 +847,20 @@
             .map(
               (d) =>
                 `<div class="detail-item">${d.pos ? `<span class="pos-pill">${esc(d.pos)}</span>` : ""}<span class="d-gloss">${esc(d.gloss)}</span><span class="d-expl">${esc(d.expl)}</span></div>`,
+            )
+            .join("")}
+        </div>`
+      : "";
+
+    const extraZhHtml = e.extraZh?.length
+      ? `<div class="entry-section">
+          <div class="block-title"><span>其他来源中文释义</span></div>
+          ${e.extraZh
+            .map(
+              (g) =>
+                `<div class="detail-item"><span class="pos-pill">${esc(SOURCE_NAMES[g.src] || g.src)}</span>${(g.items || [])
+                  .map((it) => `${it.pos ? `<small style="color:var(--ink-muted);margin-right:4px">${esc(it.pos)}</small>` : ""}${esc(it.gloss)}`)
+                  .join("；")}</div>`,
             )
             .join("")}
         </div>`
@@ -929,6 +943,7 @@
         ${famHtml}
         ${formsHtml}
         ${detailsHtml}
+        ${extraZhHtml}
         ${examplesHtml}
         ${enDefsHtml}
         ${relSection}
@@ -1363,7 +1378,7 @@
         insp.innerHTML = `
           <h3 style="font-family:var(--font-serif);font-size:24px;margin:0 0 6px">${esc(e.headword)}</h3>
           ${e.ipa?.uk || e.ipa?.us ? `<div class="ipa" style="color:var(--ink-muted);margin-bottom:8px;font-family:var(--font-ipa)">${esc(e.ipa.uk ? `英 ${e.ipa.uk}` : "")} ${esc(e.ipa.us ? `美 ${e.ipa.us}` : "")}</div>` : ""}
-          <div class="core-list" style="padding:10px 12px">${(e.core || []).map((c) => `<div class="core-item" style="font-size:14px">${c.pos ? `<span class="pos-pill">${esc(c.pos)}</span>` : ""}${esc(c.gloss)}</div>`).join("")}</div>
+          <div class="core-list" style="padding:10px 12px">${(e.core || []).map((c) => { const showPos = c.pos && c.pos !== c.gloss && !String(c.gloss || "").startsWith(c.pos); return `<div class="core-item" style="font-size:14px">${showPos ? `<span class="pos-pill">${esc(c.pos)}</span>` : ""}${esc(c.gloss)}</div>`; }).join("")}</div>
           ${morph}
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
             <button type="button" class="primary-btn" data-lookup="${esc(e.headword)}">查看完整词条与词族图 →</button>
@@ -1417,7 +1432,10 @@
       state.wordbook[key] = {
         w: entry.headword,
         ipa: entry.ipa?.uk || entry.ipa?.us || entry.ipa?.gen || "",
-        gloss: (entry.core || []).map((c) => `${c.pos ? c.pos + " " : ""}${c.gloss}`).join(" · "),
+        gloss: (entry.core || []).map((c) => {
+          const showPos = c.pos && c.pos !== c.gloss && !String(c.gloss || "").startsWith(c.pos);
+          return `${showPos ? c.pos + " " : ""}${c.gloss}`;
+        }).join(" · "),
         morph: (entry.morphemes || []).map((m) => `${m.part}(${m.gloss || m.kind})`).join(" + "),
         family: (entry.family?.path || []).join(" → "),
         example: entry.examples?.[0] ? `${entry.examples[0].en} — ${entry.examples[0].zh}` : "",
