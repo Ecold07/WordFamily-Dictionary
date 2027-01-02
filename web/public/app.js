@@ -1,5 +1,5 @@
 /* WordFamily Web App (wordfamily.encold.net)
- * Supports Live Cloudflare D1 Worker API (/api/dict/*) with seamless fallback to pure-open demo-data.js.
+ * Supports the Cloudflare Worker API (/api/dict/*) with seamless fallback to pure-open demo-data.js.
  */
 (() => {
   "use strict";
@@ -33,7 +33,11 @@
     audioMap: {}, // { uk: url, us: url }
     slowSpeech: false,
     cy: null,
-    graphLayout: "breadthfirst",
+    tree: null,
+    graphLayout: "tree",
+    view: "lookup",
+    lookupId: 0,
+    suggestId: 0,
     suggestIndex: -1,
     suggestItems: [],
     suggestTimer: null,
@@ -131,7 +135,7 @@
 
   async function initDataLayer() {
     const savedTheme = loadJSON("wf.theme", null);
-    if (savedTheme) applyTheme(savedTheme);
+    applyTheme(savedTheme);
 
     try {
       const res = await fetchWithTimeout("/api/dict/stats", 1800);
@@ -147,7 +151,10 @@
             const mr = await fetchWithTimeout("/api/dict/morphemes", 4000);
             const md = await mr.json();
             state.morphemes = md.items || [];
-          } catch {}
+          } catch {
+            // A transient failure must not present demo counts as live statistics.
+            state.morphemes = [];
+          }
           return;
         }
       }
@@ -160,7 +167,7 @@
     state.morphemes = demo?.morphemes || [];
     updateDownloadLinks(state.stats.downloads);
     $("#statusText").textContent =
-      `离线演示词库 · ${state.stats.entries} 个精选词条 & ${state.stats.morphemes} 个语素（纯开源子集，完整 25 万词 D1 后端接入后自动切换）`;
+      `离线演示词库 · ${state.stats.entries} 个词条 · ${state.stats.morphemes} 个语素`;
     $("#statusRibbon").hidden = false;
   }
 
@@ -181,7 +188,7 @@
     const items = [];
     const seen = new Set();
 
-    if (!isZh && demo.aliases?.[ql]) {
+    if (!isZh && demo.aliases && Object.hasOwn(demo.aliases, ql)) {
       const target = demo.aliases[ql];
       const e = demo.entries[target];
       if (e) {
@@ -254,6 +261,7 @@
   }
 
   async function apiSuggest(q) {
+    await state.ready;
     if (!q.trim()) return [];
     if (state.mode === "live") {
       try {
@@ -274,15 +282,19 @@
     const clean = word.trim();
     if (!clean) return { ok: false, suggestions: [] };
     if (state.mode === "live") {
-      const res = await fetch(`/api/dict/entry?w=${encodeURIComponent(clean)}`);
-      if (res.ok) return { ok: true, entry: await res.json() };
-      const err = await res.json().catch(() => ({}));
-      return { ok: false, suggestions: err.suggestions || [] };
+      try {
+        const res = await fetch(`/api/dict/entry?w=${encodeURIComponent(clean)}`, { signal: AbortSignal.timeout(8000) });
+        const data = await res.json();
+        if (res.ok) return { ok: true, entry: data };
+        return { ok: false, status: res.status, suggestions: data.suggestions || [] };
+      } catch {
+        return { ok: false, status: 503, suggestions: [] };
+      }
     }
     const demo = window.WF_DEMO;
     const wl = clean.toLowerCase();
-    if (demo?.entries?.[wl]) return { ok: true, entry: demo.entries[wl] };
-    if (demo?.aliases?.[wl] && demo.entries[demo.aliases[wl]]) {
+    if (demo?.entries && Object.hasOwn(demo.entries, wl)) return { ok: true, entry: demo.entries[wl] };
+    if (demo?.aliases && Object.hasOwn(demo.aliases, wl) && demo.entries[demo.aliases[wl]]) {
       const e = structuredClone(demo.entries[demo.aliases[wl]]);
       e.matchedFrom = clean;
       return { ok: true, entry: e };
@@ -369,20 +381,54 @@
     return result;
   }
 
+  function cleanHtml(raw) {
+    const s = String(raw || "")
+      .replace(/&#x([0-9a-f]+);/gi, (_, h) => {
+        const cp = parseInt(h, 16);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      })
+      .replace(/&#(\d+);/g, (_, d) => {
+        const cp = parseInt(d, 10);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      })
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&quot;/gi, '"')
+      .replace(/&apos;/gi, "'")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&amp;/gi, "&");
+    return s
+      .replace(/<\/?(?:p|div|br|li|tr|td|th|h[1-6])\b[^>]*>/gi, " ")
+      .replace(/<\/?[a-zA-Z!][a-zA-Z0-9:-]*(?:\s[^>]*)?\/?>/g, "")
+      .replace(/<[a-zA-Z][a-zA-Z0-9:-]*(?:\s[^>]*)?$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   async function enrichPapersClient(word) {
     const items = [];
+    const wl = word.toLowerCase();
     try {
       const u = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(`"${word}"`)}&resultType=core&pageSize=4&format=json`;
       const r = await fetchWithTimeout(u, 7500);
       const d = await r.json();
       for (const p of d?.resultList?.result || []) {
-        const abs = String(p.abstractText || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+        const rawTitle = String(p.title || "");
+        const rawAbs = String(p.abstractText || "");
+        const title = cleanHtml(rawTitle);
+        if (!title) continue;
+        const abs = cleanHtml(rawAbs);
+        if (/<[^>]+>|&lt;\/?[a-zA-Z]/i.test(rawTitle + rawAbs)) {
+          const rawCombined = (rawTitle + " " + rawAbs).toLowerCase();
+          const cleanCombined = (title + " " + abs).toLowerCase();
+          if (rawCombined.includes(wl) && !cleanCombined.includes(wl)) continue;
+        }
         const snippet = extractSnippet(abs, word);
         const doi = p.doi || "";
         items.push({
-          title: p.title || "",
+          title,
           snippet,
-          journal: p.journalTitle || p.journalInfo?.journal?.title || "",
+          journal: cleanHtml(p.journalTitle || p.journalInfo?.journal?.title || ""),
           year: p.pubYear || "",
           citations: p.citedByCount ?? null,
           doi,
@@ -398,12 +444,14 @@
         const r = await fetchWithTimeout(u, 7500);
         const d = await r.json();
         for (const p of d?.results || []) {
+          const title = cleanHtml(p.title || "");
+          if (!title) continue;
           const doi = (p.doi || "").replace(/^https:\/\/doi\.org\//i, "");
           if (doi && items.some((x) => x.doi === doi)) continue;
           items.push({
-            title: p.title || "",
+            title,
             snippet: "",
-            journal: p.primary_location?.source?.display_name || "",
+            journal: cleanHtml(p.primary_location?.source?.display_name || ""),
             year: p.publication_year || "",
             citations: p.cited_by_count ?? null,
             doi,
@@ -417,14 +465,20 @@
   }
 
   function extractSnippet(text, word) {
-    if (!text) return "";
-    const low = text.toLowerCase();
-    const wl = word.toLowerCase();
-    const idx = low.indexOf(wl);
-    if (idx < 0) return text.slice(0, 200) + (text.length > 200 ? "…" : "");
-    const start = Math.max(0, idx - 85);
-    const end = Math.min(text.length, idx + word.length + 125);
-    return (start > 0 ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
+    const s = cleanHtml(text);
+    if (!s) return "";
+    const idx = s.toLowerCase().indexOf(word.toLowerCase());
+    let start = idx < 0 ? 0 : Math.max(0, idx - 85);
+    if (start > 0 && s[start - 1] !== " ") {
+      const sp = s.indexOf(" ", start);
+      if (sp !== -1 && (idx < 0 || sp < idx)) start = sp + 1;
+    }
+    let end = Math.min(s.length, start + 210);
+    if (end < s.length && s[end] !== " ") {
+      const sp = s.lastIndexOf(" ", end);
+      if (sp > start + 40 && (idx < 0 || sp >= idx + word.length)) end = sp;
+    }
+    return (start > 0 ? "…" : "") + s.slice(start, end) + (end < s.length ? "…" : "");
   }
 
   async function enrichCollocationsClient(word) {
@@ -541,34 +595,60 @@
     window.speechSynthesis.speak(u);
   }
 
-  /* ==================== CYTOSCAPE GRAPH ==================== */
-  function renderGraph(entry) {
-    const container = $("#cyCanvas");
-    if (!container) return;
-    if (state.cy) {
-      state.cy.destroy();
-      state.cy = null;
-    }
-    const g = entry.family?.graph;
-    if (!g?.nodes?.length || typeof window.cytoscape !== "function") {
-      container.innerHTML = '<div class="empty-state">该词暂无可扩展的派生关系图</div>';
+  /* ==================== FAMILY GRAPH ==================== */
+  function destroyGraph() {
+    state.tree?.destroy();
+    state.tree = null;
+    state.cy?.destroy();
+    state.cy = null;
+  }
+
+  function visitNode(word) {
+    if (word === state.currentWord) {
+      if (state.view === "tree") switchView("lookup");
       return;
     }
+    lookupWord(word, { view: state.view });
+  }
 
+  function renderGraph(entry) {
+    const container = $("#cyCanvas");
+    if (!container || state.currentEntry !== entry) return;
+    destroyGraph();
+    container.replaceChildren();
+    const g = entry.family.graph;
+    const network = state.graphLayout === "cose" && typeof window.cytoscape === "function";
+    container.classList.toggle("network", network);
+    $("#graphZoom").hidden = !network;
+    $$("[data-layout]").forEach(btn => {
+      const selected = (btn.dataset.layout === "cose") === network;
+      btn.classList.toggle("is-active", selected);
+      btn.setAttribute("aria-pressed", selected);
+    });
+    if (!network) {
+      state.tree = new window.WordFamilyTree(container, entry.family, visitNode);
+      return;
+    }
+    const ids = new Set(g.nodes.map(n => n.id));
+    const measure = document.createElement("canvas").getContext("2d");
+    const nodeWidth = n => {
+      measure.font = (n.role === "current" ? "700 15px " : "600 14px ") + cssVar("--font-sans");
+      return Math.max(42, Math.ceil(measure.measureText(n.label).width) + 4);
+    };
     const elements = [
       ...g.nodes.map((n) => ({
         data: {
           id: n.id,
           label: n.label,
+          width: nodeWidth(n),
           role: n.role,
           gloss: n.gloss || "",
         },
       })),
       ...g.edges
-        .filter((e) => e.source !== e.target)
-        .map((e, i) => ({
+        .filter(e => e.source !== e.target && ids.has(e.source) && ids.has(e.target))
+        .map(e => ({
           data: {
-            id: `e${i}`,
             source: e.source,
             target: e.target,
             affix: e.affix || "",
@@ -576,64 +656,71 @@
         })),
     ];
 
-    const isWide = g.nodes.length > 9;
-    const layoutName = isWide && !state.userPickedLayout ? "cose" : state.graphLayout;
-    state.graphLayout = layoutName;
-    $$("[data-layout]", $("#graphCard")).forEach((b) =>
-      b.classList.toggle("is-active", b.dataset.layout === layoutName),
-    );
-
     state.cy = window.cytoscape({
       container,
       elements,
       minZoom: 0.25,
       maxZoom: 2.2,
-      wheelSensitivity: 0.22,
       layout: { name: "preset" },
     });
     styleCytoscape();
-    const layout = state.cy.layout(getGraphLayout(layoutName, g.nodes.length));
+    const cy = state.cy;
+    const layout = cy.layout({
+      name: "cose", animate: false, fit: false, nodeDimensionsIncludeLabels: true,
+      idealEdgeLength: 68, nodeRepulsion: 18000, nodeOverlap: 24,
+      componentSpacing: 60, gravity: 0.3, numIter: 1000,
+    });
     layout.one("layoutstop", () => {
-      state.cy?.resize();
-      state.cy?.fit(undefined, 20);
+      if (cy !== state.cy) return;
+      // Always fit from the original positions so repeated rotations don't
+      // distort the layout or compound successive resizes.
+      const points = cy.nodes().map(n => ({ ...n.position() }));
+      const observer = new ResizeObserver(() => {
+        if (cy !== state.cy || !container.clientWidth) return;
+        cy.resize();
+        arrangeNetwork(cy, points);
+      });
+      observer.observe(container);
+      cy.one("destroy", () => observer.disconnect());
     });
     layout.run();
-
-    state.cy.on("tap", "node", (ev) => {
-      const target = ev.target.data("id");
-      if (target && target !== state.currentWord) {
-        lookupWord(target);
-      }
-    });
+    state.cy.on("tap", "node", ev => visitNode(ev.target.data("id")));
     state.cy.on("mouseover", "node", () => (container.style.cursor = "pointer"));
     state.cy.on("mouseout", "node", () => (container.style.cursor = "default"));
   }
 
-  function getGraphLayout(name, nodeCount = 8) {
-    if (name === "cose") {
-      return {
-        name: "cose",
-        animate: false,
-        nodeDimensionsIncludeLabels: true,
-        idealEdgeLength: 105,
-        nodeRepulsion: 28000,
-        nodeOverlap: 32,
-        componentSpacing: 60,
-        gravity: 0.3,
-        numIter: 1000,
-        padding: 20,
-      };
-    }
-    return {
-      name: "breadthfirst",
-      directed: true,
-      circle: nodeCount > 9,
-      nodeDimensionsIncludeLabels: true,
-      spacingFactor: nodeCount > 9 ? 1.1 : 1.25,
-      padding: 22,
-      avoidOverlap: true,
-      animate: false,
+  // CoSE often packs long headwords into a tall, thin strip. Rotate its
+  // positions (never the text), then fit both axes while separating labels.
+  function arrangeNetwork(cy, points) {
+    const nodes = cy.nodes();
+    const sizes = nodes.map(n => n.outerWidth() + 16);
+    const width = Math.max(210, cy.width() - Math.max(...sizes) - 32);
+    const height = Math.max(200, cy.height() - 90);
+    const fitAxis = (values, span) => {
+      const low = Math.min(...values);
+      const range = Math.max(...values) - low;
+      return values.map(v => range < 1 ? 0 : (v - low) * span / range);
     };
+    let best = null;
+    for (let step = 0; step < 18; step++) {
+      const angle = step * Math.PI / 18;
+      const c = Math.cos(angle), s = Math.sin(angle);
+      const x = fitAxis(points.map(p => c * p.x - s * p.y), width);
+      const y = fitAxis(points.map(p => s * p.x + c * p.y), height);
+      let gap = Infinity;
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = 0; j < i; j++) {
+          gap = Math.min(gap, Math.max(
+            Math.abs(x[i] - x[j]) / ((sizes[i] + sizes[j]) / 2),
+            Math.abs(y[i] - y[j]) / 60,
+          ));
+        }
+      }
+      if (!best || gap > best.gap) best = { x, y, gap };
+    }
+    const scale = 1 / Math.max(.35, Math.min(1, best.gap));
+    nodes.positions((_, i) => ({ x: best.x[i] * scale, y: best.y[i] * scale }));
+    cy.fit(undefined, 20);
   }
 
   function styleCytoscape() {
@@ -641,11 +728,9 @@
     const ink = cssVar("--ink");
     const bg = cssVar("--surface");
     const teal = cssVar("--teal");
-    const blue = cssVar("--blue");
     const amber = cssVar("--amber");
     const muted = cssVar("--ink-muted");
     const line = cssVar("--border-strong");
-    const dark = isDark();
 
     state.cy
       .style()
@@ -654,7 +739,7 @@
       .style({
         label: "data(label)",
         "font-family": "-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif",
-        "font-size": 11.5,
+        "font-size": 14,
         "font-weight": 500,
         color: ink,
         "text-valign": "center",
@@ -664,30 +749,30 @@
         "border-color": line,
         shape: "round-rectangle",
         padding: "7px",
-        width: "label",
-        height: "label",
+        width: "data(width)",
+        height: 20,
       })
       .selector('node[role="ancestor"]')
       .style({
         "border-color": teal,
-        "background-color": dark ? "#143533" : "#e6f5f2",
-        color: dark ? "#ccfbf1" : "#115e59",
+        "background-color": cssVar("--teal-soft"),
+        color: teal,
         "font-weight": 600,
       })
       .selector('node[role="child"]')
       .style({
         "border-color": amber,
-        "background-color": dark ? "#3b2c12" : "#fef4e6",
-        color: dark ? "#fde68a" : "#92400e",
+        "background-color": cssVar("--amber-soft"),
+        color: amber,
       })
       .selector('node[role="current"]')
       .style({
-        "border-color": dark ? "#93c5fd" : "#1d4ed8",
+        "border-color": teal,
         "border-width": 2.4,
-        "background-color": dark ? "#2563eb" : "#1d4ed8",
-        color: "#ffffff",
+        "background-color": teal,
+        color: cssVar("--on-teal"),
         "font-weight": 700,
-        "font-size": 12.5,
+        "font-size": 15,
         padding: "9px",
       })
       .selector("edge")
@@ -698,7 +783,7 @@
         "target-arrow-shape": "triangle",
         "curve-style": "bezier",
         label: "data(affix)",
-        "font-size": 9.5,
+        "font-size": 12,
         color: muted,
         "text-background-color": cssVar("--surface-alt"),
         "text-background-opacity": 0.9,
@@ -708,30 +793,63 @@
   }
 
   /* ==================== ENTRY RENDERING ==================== */
-  async function lookupWord(word, pushUrl = true) {
+  function showSearch(view = "lookup") {
+    // Invalidate a pending entry before returning to the empty search screen.
+    state.lookupId++;
+    destroyGraph();
+    state.currentEntry = null;
+    state.currentWord = null;
+    const stage = $("#entryStage");
+    stage.hidden = true;
+    stage.removeAttribute("aria-busy");
+    stage.replaceChildren();
+    $("#searchInput").value = "";
+    const url = new URL(location.href);
+    url.searchParams.delete("w");
+    url.hash = view === "tree" ? "tree" : "";
+    history.replaceState(null, "", url);
+    switchView(view);
+  }
+
+  async function lookupWord(word, { initial = false, view = "lookup" } = {}) {
     const clean = word.trim();
     if (!clean) return;
-    switchView("lookup");
+    const id = ++state.lookupId;
+    const stage = $("#entryStage");
     hideSuggest();
     $("#searchInput").value = clean;
-    $("#lookupWelcome").hidden = true;
-    $("#searchHero").classList.add("is-compact");
-    const stage = $("#entryStage");
+    $("#searchInput").blur();
+    destroyGraph();
+    state.currentEntry = null;
+    state.currentWord = null;
     stage.hidden = false;
-    stage.innerHTML = '<div class="card entry-main"><div class="loading-state">正在加载词条与词族关系…</div></div>';
+    switchView(view);
+    if (!initial) {
+      const url = new URL(location.href);
+      url.searchParams.set("w", clean);
+      url.hash = view;
+      if (url.href !== location.href) history.pushState(null, "", url);
+    }
+    stage.setAttribute("aria-busy", "true");
+    stage.innerHTML = '<div class="card leaf-paper"><div class="loading-state" role="status">正在查词…</div></div>';
 
+    await state.ready;
+    if (id !== state.lookupId) return;
     const res = await apiEntry(clean);
+    if (id !== state.lookupId) return;
+    stage.removeAttribute("aria-busy");
     if (!res.ok) {
-      const sugHtml = (res.suggestions || [])
-        .map((s) => `<button type="button" class="chip" data-lookup="${esc(s)}">${esc(s)}</button>`)
-        .join("");
+      const busy = res.status === 429;
+      const offline = res.status >= 500;
+      const title = busy ? "查询频繁，请稍后重试" : offline ? "暂时无法连接词库" : `未找到 “${clean}”`;
+      const choices = (res.suggestions || []).map(s =>
+        `<button type="button" class="chip" data-lookup="${esc(s)}">${esc(s)}</button>`).join("");
       stage.innerHTML = `
-        <div class="card entry-main" style="grid-column:1/-1">
-          <h2 style="margin:0 0 8px;font-family:var(--font-serif)">未在当前词库找到 “${esc(clean)}”</h2>
-          <p style="color:var(--ink-secondary);font-size:14px;margin:0 0 12px">
-            ${state.mode === "demo" ? "当前为离线演示词库（120+ 精选词），接入完整 D1 后端后将覆盖约 25 万词头。" : "你可以尝试以下相近词或使用上方论文划词查看。"}
-          </p>
-          <div class="chip-group">${sugHtml || '<span class="muted-meta">无相近建议</span>'}</div>
+        <div class="card entry-main leaf-paper" role="status">
+          <h2>${esc(title)}</h2>
+          <p>${busy ? "请稍等一分钟再查询。" : offline ? "请检查网络连接后再试。" :
+            state.mode === "demo" ? "目前只可查询演示词库中的单词。" : choices ? "你可能在找" : "请检查拼写，或试试英文原形。"}</p>
+          <div class="chip-group">${offline ? `<button class="ghost-btn" data-lookup="${esc(clean)}">重试</button>` : choices}</div>
         </div>`;
       bindLookupChips(stage);
       return;
@@ -743,16 +861,8 @@
     state.audioMap = {};
     recordHistory(entry.headword, entry.core?.[0]?.gloss || "");
 
-    if (pushUrl) {
-      const u = new URL(location.href);
-      u.searchParams.set("w", entry.headword);
-      u.hash = "lookup";
-      history.replaceState(null, "", u);
-    }
-
     renderEntry(entry);
-    // Automatically pre-fetch real MP3 audio silently + load active enrichment tab
-    enrichAndWireAudio(entry.headword);
+    state.audioRequest = enrichAndWireAudio(entry.headword);
     renderEnrichmentTab(state.currentEnrichTab);
   }
 
@@ -766,8 +876,14 @@
     if (state.audioMap.us) $(".audio-btn[data-region='us']")?.classList.add("has-real");
   }
 
+  function highlightTerm(sentence, word) {
+    const key = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return sentence.split(new RegExp("(" + key + ")", "ig"))
+      .map((s, i) => i % 2 ? "<mark>" + esc(s) + "</mark>" : esc(s)).join("");
+  }
+
   function renderEntry(e) {
-    const saved = !!state.wordbook[e.headword.toLowerCase()];
+    const saved = Object.hasOwn(state.wordbook, e.headword.toLowerCase());
     const hasGraph = (e.family?.graph?.nodes?.length || 0) > 1;
     const uk = e.ipa?.uk || "";
     const us = e.ipa?.us || "";
@@ -793,26 +909,29 @@
       })
       .join("");
 
-    const morphHtml = e.morphemes?.length
-      ? `<div class="morph-section">
-          <div class="block-title"><span>构词积木拆解（点击查看该语素家族）</span></div>
+    const hint = e.notes?.find(n => n.kind === "hint" && n.body);
+    const parts = e.morphemes || [];
+    const morphHtml = parts.length
+      ? `<section class="morph-section">
+          <h2 class="block-title"><span><i data-lucide="layers"></i>构词拆解</span></h2>
           <div class="morph-strip">
-            ${e.morphemes
-              .map((m, i) => {
-                const cls = m.part.endsWith("-")
-                  ? "prefix"
-                  : m.part.startsWith("-")
-                    ? "suffix"
-                    : "stem";
-                return `${i > 0 ? '<span class="morph-plus">+</span>' : ""}
-                <button type="button" class="morph-block ${cls}" data-morph-jump="${esc(m.part)}">
-                  <span class="morph-part">${esc(m.part)}</span>
-                  <span class="morph-meta">${esc(m.kind)}${m.gloss ? ` · ${esc(m.gloss)}` : ""}</span>
-                </button>`;
-              })
-              .join("")}
+            ${parts.map(m => {
+              const cls = m.part.endsWith("-") ? "prefix" : m.part.startsWith("-") ? "suffix" : "stem";
+              const link = m.clickable || state.morphemes.some(x => x.part === m.part);
+              const title = [m.kind, m.gloss].filter(Boolean).join(" · ");
+              const content = `<span class="morph-part">${esc(m.part)}</span>
+                <span class="morph-meta">${esc(m.kind)}</span>`;
+              return link
+                ? `<button type="button" class="morph-block ${cls}" title="${esc(title)}" data-morph-jump="${esc(m.part)}">${content}</button>`
+                : `<span class="morph-block ${cls}" title="${esc(title)}">${content}</span>`;
+            }).join('<span class="morph-plus" aria-hidden="true">+</span>')}
           </div>
-        </div>`
+          ${hint ? `<p class="morph-hint">${esc(hint.body)}</p>` : ""}
+          ${parts.some(m => m.gloss) ? `<details class="part-key" ${hint ? "" : "open"}>
+            <summary>语素含义</summary>
+            ${parts.filter(m => m.gloss).map(m => `<div><b>${esc(m.part)}</b>${esc(m.gloss)}</div>`).join("")}
+          </details>` : ""}
+        </section>`
       : "";
 
     const lemmaHtml = e.lemma?.length
@@ -842,11 +961,11 @@
 
     const detailsHtml = e.details?.length
       ? `<div class="entry-section">
-          <div class="block-title"><span>深度学习释义</span></div>
+          <div class="block-title"><span>释义与用法</span></div>
           ${e.details
             .map(
               (d) =>
-                `<div class="detail-item">${d.pos ? `<span class="pos-pill">${esc(d.pos)}</span>` : ""}<span class="d-gloss">${esc(d.gloss)}</span><span class="d-expl">${esc(d.expl)}</span></div>`,
+                `<div class="detail-item">${d.pos ? `<span class="pos-pill">${esc(d.pos)}</span>` : ""}<span class="d-gloss">${esc(d.gloss)}</span><span class="d-expl">${esc(d.expl)}</span>${d.usage ? `<details class="usage"><summary>用法</summary>${esc(d.usage)}</details>` : ""}</div>`,
             )
             .join("")}
         </div>`
@@ -866,16 +985,22 @@
         </div>`
       : "";
 
-    const examplesHtml = e.examples?.length
-      ? `<div class="entry-section">
-          <div class="block-title"><span>双语例句</span></div>
-          ${e.examples.map((ex) => `<div class="ex-card"><div class="ex-en">${esc(ex.en)}</div><div class="ex-zh">${esc(ex.zh)}</div></div>`).join("")}
-        </div>`
+    const examples = e.examples || [];
+    const example = ex => `<div class="ex-card">
+      <div class="ex-en" lang="en">${highlightTerm(ex.en || "", e.headword)}</div>
+      ${ex.zh ? `<div class="ex-zh">${esc(ex.zh)}</div>` : ""}
+    </div>`;
+    const examplesHtml = examples.length
+      ? `<section class="examples">
+          <h2 class="block-title"><span><i data-lucide="book-open"></i>${examples[0].zh ? "双语例句" : "例句"}</span></h2>
+          ${example(examples[0])}
+          ${examples.length > 1 ? `<details><summary>更多例句 · ${examples.length - 1}</summary>${examples.slice(1).map(example).join("")}</details>` : ""}
+        </section>`
       : "";
 
     const enDefsHtml = e.enDefs?.length
       ? `<div class="entry-section">
-          <div class="block-title"><span>英文权威释义与专业定义</span></div>
+          <div class="block-title"><span>英文释义与专业定义</span></div>
           ${e.enDefs
             .map(
               (d) =>
@@ -904,8 +1029,9 @@
     const relSection =
       relsRows || collsHtml ? `<div class="entry-section">${relsRows}${collsHtml}</div>` : "";
 
-    const notesHtml = e.notes?.length
-      ? `<div class="entry-section">${e.notes
+    const notes = (e.notes || []).filter(n => !morphHtml || n !== hint);
+    const notesHtml = notes.length
+      ? `<div class="entry-section">${notes
           .map(
             (n) =>
               `<div class="note-box"><strong>${n.kind === "hint" ? "构词提示" : n.kind === "memory" ? "记忆线索" : "用法提示"}</strong>${esc(n.body)}</div>`,
@@ -919,65 +1045,77 @@
 
     const footerSources = (e.sources || []).map((s) => SOURCE_NAMES[s] || s).join(" · ");
 
+    const rootWord = fam.path?.[0] || e.headword;
+    const intro = hasGraph ? `${esc(rootWord)} <b>·</b> 词族` : "WordFamily <b>·</b> 英汉词典";
+    const part = state.morphemes.find(m => m.part === e.headword);
+    const atlasLink = part ? `<button type="button" class="ghost-btn" data-morph-jump="${esc(part.part)}">查看词缀图鉴 · ${part.count.toLocaleString()} 个成员词 →</button>` : "";
+    const words = [...new Set(e.headword.trim().split(/\s+/))];
+    const phraseHtml = words.length > 1 ? `
+      <div class="kv-row"><span class="kv-label">分词查询</span>
+        ${words.map(word => `<button type="button" class="chip" data-lookup="${esc(word)}">${esc(word)}</button>`).join("")}
+      </div>` : "";
+    const graphHtml = hasGraph ? `
+      <section class="graph-card" id="graphCard">
+        <div class="block-title">
+          <span><i data-lucide="network"></i>词族图谱 <small>${fam.graph.nodes.length} 词</small></span>
+          <div class="graph-toolbar">
+            <button type="button" class="graph-btn" data-layout="tree">层级</button>
+            <button type="button" class="graph-btn" title="查看包含交叉派生关系的完整网络" data-layout="cose">网络</button>
+            <button type="button" class="graph-btn" id="graphFull" aria-label="展开图谱" title="展开图谱"><i data-lucide="expand"></i></button>
+          </div>
+        </div>
+        <div id="cyCanvas" class="cy-canvas" role="group" aria-label="${esc(rootWord)} 的词族关系"></div>
+        <div class="graph-legend">
+          <span><i class="legend-dot current"></i>当前词</span>
+          <span><i class="legend-dot ancestor"></i>基础词</span>
+          <span><i class="legend-dot child"></i>直接派生</span>
+          <span><i class="legend-dot peer"></i>其他同族词</span>
+        </div>
+        <div class="graph-toolbar" id="graphZoom" hidden>
+          <button type="button" class="graph-btn" id="graphZoomIn" aria-label="放大">+</button>
+          <button type="button" class="graph-btn" id="graphZoomOut" aria-label="缩小">−</button>
+          <button type="button" class="graph-btn" id="graphFit">适应</button>
+        </div>
+      </section>` : "";
+    const study = morphHtml + examplesHtml + lemmaHtml + atlasLink + phraseHtml;
+    // Sparse entries can use the left column for their actual definitions.
+    const reading = study || (hasGraph ? detailsHtml || enDefsHtml || etyHtml || formsHtml || famHtml : "");
+    const sections = items => items.filter(section => section && section !== reading).join("");
+    const more = sections([detailsHtml, enDefsHtml, extraZhHtml, notesHtml, etyHtml]);
+    const related = sections([formsHtml, famHtml, relSection]);
     const html = `
-      <article class="card entry-main">
-        ${e.matchedFrom ? `<div class="matched-banner"><i data-lucide="corner-down-right" style="width:13px;height:13px"></i>由屈折形式 <strong>${esc(e.matchedFrom)}</strong> 跳转至原形</div>` : ""}
-        <div class="head-row">
-          <h1 class="headword">${esc(e.headword)}</h1>
+      <article class="entry-sheet card">
+        <header class="entry-cover">
+          <div class="eyebrow">${intro}</div>
+          ${e.matchedFrom ? `<div class="matched-banner">由屈折形式 <strong>${esc(e.matchedFrom)}</strong> 跳转至原形</div>` : ""}
+          <div class="head-row">
+            <h1 class="headword${e.headword.length > 16 ? " long" : ""}" lang="en">${esc(e.headword)}</h1>
+            <button type="button" class="icon-btn ${saved ? "is-active" : ""}" id="saveWordBtn" aria-pressed="${saved}" title="收藏到生词本" aria-label="收藏到生词本">
+              <i data-lucide="${saved ? "bookmark-check" : "bookmark"}"></i>
+            </button>
+          </div>
+          ${coreHtml ? `<div class="core-list">${coreHtml}</div>` : ""}
+          ${ipaHtml}
+        </header>
+        <div class="reading-grid ${hasGraph ? "" : "no-family"}">
+          ${reading ? `<div class="study">${reading}</div>` : ""}
+          ${graphHtml || `<div class="graph-empty"><span>这个词条暂无派生关系。</span>
+            <button type="button" class="chip" id="newTreeSearch">搜索其他词族</button></div>`}
+        </div>
+        <div class="sheet-footer">
+          <span>${esc(footerSources)}</span>
           <div class="entry-actions">
-            <button type="button" class="ghost-btn ${saved ? "is-active" : ""}" id="saveWordBtn">
-              <i data-lucide="${saved ? "bookmark-check" : "bookmark"}"></i>${saved ? "已收藏" : "收藏生词本"}
-            </button>
-            <button type="button" class="ghost-btn" id="copyMdBtn" title="复制 Markdown 笔记">
-              <i data-lucide="copy"></i>笔记
-            </button>
-            <button type="button" class="ghost-btn" id="copyLinkBtn" title="复制直达链接">
-              <i data-lucide="link"></i>分享
-            </button>
+            <button type="button" class="ghost-btn" id="copyMdBtn" title="复制 Markdown 笔记"><i data-lucide="copy"></i>笔记</button>
+            <button type="button" class="ghost-btn" id="copyLinkBtn" title="复制直达链接"><i data-lucide="link"></i>分享</button>
           </div>
         </div>
-        ${ipaHtml}
-        <div class="core-list">${coreHtml || '<div class="core-item">暂无核心释义</div>'}</div>
-        ${morphHtml}
-        ${lemmaHtml}
-        ${famHtml}
-        ${formsHtml}
-        ${detailsHtml}
-        ${extraZhHtml}
-        ${examplesHtml}
-        ${enDefsHtml}
-        ${relSection}
-        ${notesHtml}
-        ${etyHtml}
-        ${footerSources ? `<div class="entry-footer">数据来源：${esc(footerSources)}</div>` : ""}
       </article>
-
-      <aside class="entry-side">
-        <div class="card graph-card" id="graphCard">
-          <div class="block-title">
-            <span>交互式词族关系图</span>
-            <div class="graph-toolbar">
-              <button type="button" class="graph-btn ${state.graphLayout === "breadthfirst" ? "is-active" : ""}" data-layout="breadthfirst">层级树</button>
-              <button type="button" class="graph-btn ${state.graphLayout === "cose" ? "is-active" : ""}" data-layout="cose">力导图</button>
-              <button type="button" class="graph-btn" id="graphZoomIn" title="放大">+</button>
-              <button type="button" class="graph-btn" id="graphZoomOut" title="缩小">−</button>
-              <button type="button" class="graph-btn" id="graphFit" title="居中">适应</button>
-              <button type="button" class="graph-btn" id="graphFull" title="全屏">全屏</button>
-            </div>
-          </div>
-          <div id="cyCanvas" class="cy-canvas" aria-label="交互式词族图谱"></div>
-          <div class="graph-legend">
-            <span><i class="legend-dot current"></i>当前词</span>
-            <span><i class="legend-dot ancestor"></i>基础/祖先</span>
-            <span><i class="legend-dot child"></i>直接派生</span>
-            <span><i class="legend-dot peer"></i>同族词</span>
-            <span>· 点击节点跳转</span>
-          </div>
-        </div>
-
-        <div class="card enrich-card">
-          <div class="block-title"><span>免费外部实时增强</span></div>
-          <div class="enrich-tabs" role="tablist">
+      <div class="entry-details${more ? "" : " enrich-only"}">
+        ${more ? `<article class="card entry-main">${more}</article>` : ""}
+        <aside>
+          <div class="card enrich-card">
+          <div class="block-title"><span><i data-lucide="globe"></i>拓展阅读</span></div>
+          <div class="enrich-tabs" role="group" aria-label="拓展阅读栏目">
             <button type="button" class="enrich-tab ${state.currentEnrichTab === "papers" ? "is-active" : ""}" data-enrich="papers">
               <i data-lucide="file-text"></i>论文语境
             </button>
@@ -991,17 +1129,34 @@
               <i data-lucide="headphones"></i>语音与拓展
             </button>
           </div>
-          <div id="enrichBody" class="enrich-body"></div>
-        </div>
-      </aside>`;
+          <div id="enrichBody" class="enrich-body" aria-live="polite">
+            选择上方栏目，查看相关论文、常见搭配、百科或发音。
+          </div>
+          </div>
+          ${related ? `<section class="card entry-main">${related}</section>` : ""}
+        </aside>
+      </div>`;
 
     $("#entryStage").innerHTML = html;
+    if (state.view === "tree" || state.view === "lookup") {
+      document.title = e.headword + " · WordFamily 词族词典";
+    }
+    syncGraphMode();
     refreshIcons();
     bindLookupChips($("#entryStage"));
+    $("#newTreeSearch")?.addEventListener("click", () => showSearch("tree"));
 
     // Audio buttons
     $$(".audio-btn", $("#entryStage")).forEach((btn) =>
-      btn.addEventListener("click", () => playAudio(btn.dataset.region, e.headword)),
+      btn.addEventListener("click", async () => {
+        if (!Object.keys(state.audioMap).length) {
+          btn.disabled = true;
+          state.audioRequest ||= enrichAndWireAudio(e.headword);
+          await state.audioRequest;
+          btn.disabled = false;
+        }
+        if (state.currentEntry === e) playAudio(btn.dataset.region, e.headword);
+      }),
     );
     $("#slowToggle")?.addEventListener("click", (ev) => {
       state.slowSpeech = !state.slowSpeech;
@@ -1025,47 +1180,33 @@
         const part = btn.dataset.morphJump;
         const m = state.morphemes.find((x) => x.part === part);
         if (m) {
+          state.activeMorphemeCat = m.category;
+          state.activeMorpheme = m.part;
+          $("#morphemeSearch").value = "";
           switchView("morphemes");
-          selectMorpheme(m.part);
         } else {
           lookupWord(part);
         }
       }),
     );
 
-    // Graph controls
     if (hasGraph) {
       requestAnimationFrame(() => renderGraph(e));
-    } else {
-      $("#cyCanvas").innerHTML = '<div class="empty-state">该词暂无可扩展的派生关系图</div>';
+      $$("[data-layout]", $("#graphCard")).forEach(btn =>
+        btn.addEventListener("click", () => {
+          state.graphLayout = btn.dataset.layout;
+          renderGraph(e);
+        }),
+      );
+      const zoom = factor => {
+        const cy = state.cy;
+        if (cy) cy.zoom({ level: cy.zoom() * factor, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+      };
+      $("#graphZoomIn").addEventListener("click", () => zoom(1.25));
+      $("#graphZoomOut").addEventListener("click", () => zoom(0.8));
+      $("#graphFit").addEventListener("click", () => state.cy?.fit(undefined, 24));
+      $("#graphFull").addEventListener("click", () => switchView(state.view === "tree" ? "lookup" : "tree"));
     }
-    $$("[data-layout]", $("#graphCard")).forEach((btn) =>
-      btn.addEventListener("click", () => {
-        state.userPickedLayout = true;
-        state.graphLayout = btn.dataset.layout;
-        $$("[data-layout]", $("#graphCard")).forEach((b) => b.classList.toggle("is-active", b === btn));
-        if (state.cy) {
-          const layout = state.cy.layout(getGraphLayout(state.graphLayout, state.cy.nodes().length));
-          layout.one("layoutstop", () => {
-            state.cy?.resize();
-            state.cy?.fit(undefined, 20);
-          });
-          layout.run();
-        }
-      }),
-    );
-    $("#graphZoomIn")?.addEventListener("click", () => state.cy?.zoom(state.cy.zoom() * 1.25));
-    $("#graphZoomOut")?.addEventListener("click", () => state.cy?.zoom(state.cy.zoom() * 0.8));
-    $("#graphFit")?.addEventListener("click", () => state.cy?.fit(undefined, 24));
-    $("#graphFull")?.addEventListener("click", () => {
-      const card = $("#graphCard");
-      const full = card.classList.toggle("is-fullscreen");
-      $("#graphFull").textContent = full ? "退出" : "全屏";
-      setTimeout(() => {
-        state.cy?.resize();
-        state.cy?.fit(undefined, 28);
-      }, 60);
-    });
 
     // Enrichment tabs
     $$(".enrich-tab", $("#entryStage")).forEach((tab) =>
@@ -1188,8 +1329,12 @@
 
   function bindLookupChips(root) {
     $$("[data-lookup]", root).forEach((btn) =>
-      btn.addEventListener("click", () => lookupWord(btn.dataset.lookup)),
+      btn.addEventListener("click", () => submitLookup(btn.dataset.lookup)),
     );
+  }
+
+  function submitLookup(word) {
+    lookupWord(word, { view: state.view === "tree" ? "tree" : "lookup" });
   }
 
   function copyMarkdown(e) {
@@ -1205,6 +1350,8 @@
 
   /* ==================== SUGGESTIONS ==================== */
   function hideSuggest() {
+    state.suggestId++;
+    $("#searchInput").removeAttribute("aria-activedescendant");
     clearTimeout(state.suggestTimer);
     state.suggestTimer = null;
     $("#suggestList").hidden = true;
@@ -1213,7 +1360,9 @@
   }
 
   async function showSuggestions(q) {
+    const id = ++state.suggestId;
     const items = await apiSuggest(q);
+    if (id !== state.suggestId || q !== $("#searchInput").value) return;
     state.suggestItems = items;
     state.suggestIndex = -1;
     const list = $("#suggestList");
@@ -1225,7 +1374,7 @@
       .map((it, i) => {
         const showPos = it.pos && it.pos !== it.zh && !String(it.zh || "").startsWith(it.pos);
         return `
-      <button type="button" class="suggest-item" role="option" data-idx="${i}">
+      <button type="button" class="suggest-item" role="option" id="suggest-${i}" aria-selected="false" data-idx="${i}">
         <span class="suggest-w">${esc(it.w)}</span>
         ${showPos ? `<small style="color:var(--ink-muted)">${esc(it.pos)}</small>` : ""}
         <span class="suggest-zh">${esc(it.zh || "")}</span>
@@ -1236,94 +1385,112 @@
     list.hidden = false;
     $("#searchInput").setAttribute("aria-expanded", "true");
     $$(".suggest-item", list).forEach((btn) =>
-      btn.addEventListener("mousedown", (ev) => {
+      btn.addEventListener("click", (ev) => {
         ev.preventDefault();
         const item = state.suggestItems[Number(btn.dataset.idx)];
-        if (item) lookupWord(item.target || item.w);
+        if (item) submitLookup(item.target || item.w);
       }),
     );
   }
 
   /* ==================== MORPHEME EXPLORER ==================== */
   function renderMorphemeView() {
-    const cats = ["all", ...new Set(state.morphemes.map((m) => m.category))];
-    const catWrap = $("#morphemeCats");
-    catWrap.innerHTML = cats
-      .map(
-        (c) =>
-          `<button type="button" class="seg-btn ${state.activeMorphemeCat === c ? "is-active" : ""}" data-cat="${esc(c)}">${c === "all" ? `全部 (${state.morphemes.length})` : esc(c)}</button>`,
-      )
-      .join("");
-    $$(".seg-btn", catWrap).forEach((b) =>
-      b.addEventListener("click", () => {
-        state.activeMorphemeCat = b.dataset.cat;
-        renderMorphemeView();
-      }),
-    );
+    const cats = ["all", ...new Set(state.morphemes.map(m => m.category))];
+    const wrap = $("#morphemeCats");
+    const total = state.morphemes.length;
+    $("#morphemeSummary").textContent = total
+      ? `收录 ${total} 个词根、词缀与组合形式。选择一个语素，查看它参与构成的词。`
+      : "语素列表暂时不可用，请稍后刷新重试。";
+    wrap.innerHTML = cats.map(c =>
+      `<button type="button" class="seg-btn ${state.activeMorphemeCat === c ? "is-active" : ""}" aria-pressed="${state.activeMorphemeCat === c}" data-cat="${esc(c)}">${c === "all" ? "全部" : esc(c)}</button>`,
+    ).join("");
+    wrap.onclick = ev => {
+      const btn = ev.target.closest("[data-cat]");
+      if (!btn) return;
+      state.activeMorphemeCat = btn.dataset.cat;
+      state.activeMorpheme = null;
+      for (const b of $$("[data-cat]", wrap)) {
+        b.classList.toggle("is-active", b === btn);
+        b.setAttribute("aria-pressed", b === btn);
+      }
+      filterAndRenderMorphemeGrid();
+    };
     filterAndRenderMorphemeGrid();
   }
 
   function filterAndRenderMorphemeGrid() {
-    const q = ($("#morphemeSearch").value || "").trim().toLowerCase();
-    const list = state.morphemes.filter((m) => {
-      if (state.activeMorphemeCat !== "all" && m.category !== state.activeMorphemeCat) return false;
-      if (!q) return true;
-      return (
-        m.part.toLowerCase().includes(q) ||
-        m.gloss.toLowerCase().includes(q) ||
-        (m.examples || []).some((ex) => ex.toLowerCase().includes(q))
-      );
-    });
+    const q = $("#morphemeSearch").value.trim().toLowerCase();
+    const list = state.morphemes.filter(m =>
+      (state.activeMorphemeCat === "all" || m.category === state.activeMorphemeCat) &&
+      (!q || [m.part, m.gloss, ...(m.examples || [])].some(s => s.toLowerCase().includes(q))),
+    );
     const grid = $("#morphemeGrid");
+    const ranks = $("#morphemeRanks");
+    $("#morphemeTotal").textContent = list.length + " 个语素";
+    $(".atlas").hidden = !list.length;
     if (!list.length) {
-      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1">没有匹配的词根或词缀</div>';
+      state.activeMorpheme = null;
+      grid.innerHTML = '<div class="empty-state">没有匹配的词根或词缀</div>';
       return;
     }
-    grid.innerHTML = list
-      .map(
-        (m) => `<button type="button" class="m-card ${state.activeMorpheme === m.part ? "is-active" : ""}" data-part="${esc(m.part)}">
+    const top = [...list].sort((a, b) => b.count - a.count).slice(0, 8);
+    const max = top[0].count || 1;
+    $("#rankingScope").textContent = (state.mode === "demo" ? "演示数据" : "开放核心词库") +
+      (list.length > top.length ? " · 前 " + top.length : "");
+    ranks.innerHTML = top.map(m => `
+      <button type="button" class="rank-row" data-part="${esc(m.part)}">
+        <b>${esc(m.part)}</b><span class="rank-track"><i style="width:${m.count / max * 100}%"></i></span>
+        <span class="rank-count">${m.count.toLocaleString()}</span>
+      </button>`).join("");
+    grid.innerHTML = list.map(m => `
+      <button type="button" class="m-card" data-part="${esc(m.part)}">
         <span class="m-part">${esc(m.part)}</span>
         <span class="m-gloss">${esc(m.gloss)}</span>
-        <span class="m-count">${esc(m.kind)} · ${m.count || 0} 个派生词</span>
-      </button>`,
-      )
-      .join("");
-    $$(".m-card", grid).forEach((btn) =>
-      btn.addEventListener("click", () => selectMorpheme(btn.dataset.part)),
-    );
+        <span class="m-count">${esc(m.kind)} · ${m.count.toLocaleString()} 个成员词</span>
+      </button>`).join("");
+    const selected = list.find(m => m.part === state.activeMorpheme) || top[0];
+    selectMorpheme(selected.part);
   }
 
+  let memberQuery = 0;
   async function selectMorpheme(part) {
-    state.activeMorpheme = part;
-    $$(".m-card", $("#morphemeGrid")).forEach((b) => b.classList.toggle("is-active", b.dataset.part === part));
-    const detail = $("#morphemeDetail");
-    detail.hidden = false;
-    let m = state.morphemes.find((x) => x.part === part);
-    let members = m?.members || [];
-    if (state.mode === "live") {
-      detail.innerHTML = '<div class="loading-state">正在加载成员词…</div>';
-      try {
-        const r = await fetchWithTimeout(`/api/dict/morpheme?m=${encodeURIComponent(part)}&limit=60`, 4000);
-        const d = await r.json();
-        m = { ...m, ...d };
-        members = d.members || [];
-      } catch {}
-    }
+    const id = ++memberQuery;
+    const m = state.morphemes.find(x => x.part === part);
     if (!m) return;
+    state.activeMorpheme = part;
+    $$("[data-part]", $("#view-morphemes")).forEach(btn => {
+      btn.classList.toggle("is-active", btn.dataset.part === part);
+      btn.setAttribute("aria-pressed", btn.dataset.part === part);
+    });
+    const detail = $("#morphemeDetail");
     detail.innerHTML = `
-      <span class="eyebrow">${esc(m.category)}</span>
+      <span class="eyebrow">${esc(m.kind)} <b>·</b> ${m.count.toLocaleString()} 个成员词</span>
       <h3>${esc(m.part)}</h3>
-      <p style="margin:0 0 12px;color:var(--ink-secondary)">${esc(m.gloss)}</p>
-      <div class="block-title"><span>典型与派生词</span></div>
-      <div class="chip-group">
-        ${(members.length ? members.map((x) => x.w) : m.examples || [])
-          .map((w) => `<button type="button" class="chip" data-lookup="${esc(w)}">${esc(w)}</button>`)
-          .join("")}
-      </div>
-      <div style="margin-top:14px">
-        <button type="button" class="primary-btn" data-lookup="${esc(m.part)}">查看词典词条 →</button>
-      </div>`;
+      <p>${esc(m.gloss)}</p>
+      <div class="member-list"><div class="loading-state">正在加载成员词…</div></div>
+      <button type="button" class="link-btn" data-lookup="${esc(m.part)}">查看语素词条 →</button>`;
     bindLookupChips(detail);
+    let members = m.members || [];
+    let unavailable = false;
+    if (state.mode === "live") {
+      try {
+        const r = await fetchWithTimeout(`/api/dict/morpheme?m=${encodeURIComponent(part)}&limit=60`, 4500);
+        members = (await r.json()).members || [];
+      } catch {
+        unavailable = true;
+      }
+    }
+    if (id !== memberQuery || part !== state.activeMorpheme) return;
+    const list = $(".member-list", detail);
+    const words = members.length ? members : (m.examples || []).map(w => ({ w }));
+    const rows = words.map(({ w, zh }) => `<button type="button" class="member" data-lookup="${esc(w)}">
+      <span>${esc(w)}</span><small>${esc(zh || "")}</small><i data-lucide="arrow-up-right"></i></button>`);
+    list.innerHTML = `${unavailable ? '<p>成员列表暂时不可用，以下为编校示例。</p>' : ""}
+      ${!members.length && words.length && !unavailable ? '<small>编校示例</small>' : ""}
+      ${rows.slice(0, 3).join("") || '<p>暂无已标注的成员词。</p>'}
+      ${rows.length > 3 ? `<details><summary>更多成员词 · ${rows.length - 3}</summary>${rows.slice(3).join("")}</details>` : ""}`;
+    bindLookupChips(list);
+    refreshIcons();
   }
 
   /* ==================== READER VIEW ==================== */
@@ -1344,28 +1511,39 @@
       .map((tok) => {
         if (!/^[A-Za-z][A-Za-z-]{2,}$/.test(tok)) return esc(tok);
         const tl = tok.toLowerCase();
-        const matchKey = vocab[tl] ? tl : aliases[tl] || null;
+        const matchKey = Object.hasOwn(vocab, tl) ? tl : Object.hasOwn(aliases, tl) ? aliases[tl] : null;
         if (matchKey) {
           hitCount++;
           seenHits.add(matchKey);
           return `<button type="button" class="rw-token" data-rw="${esc(matchKey)}" data-orig="${esc(tok)}">${esc(tok)}</button>`;
         }
-        return esc(tok);
+        // Only the word a reader chooses is looked up remotely, never the passage.
+        return state.mode === "live"
+          ? `<button type="button" class="rw-token unmarked" data-rw="${esc(tl)}">${esc(tok)}</button>`
+          : esc(tok);
       })
       .join("");
 
     const out = $("#readerOutput");
     out.innerHTML = html.replace(/\n/g, "<br>");
     out.hidden = false;
-    $("#readerStats").textContent = `命中 ${hitCount} 处 · ${seenHits.size} 个独立词条（点击高亮词速查）`;
+    $("#readerStats").textContent = `本地高亮 ${hitCount} 处 · ${seenHits.size} 个词条` +
+      (state.mode === "live" ? " · 其他英文词也可点按查询" : "");
 
     $$(".rw-token", out).forEach((btn) =>
       btn.addEventListener("click", async () => {
         $$(".rw-token", out).forEach((b) => b.classList.remove("is-active"));
         btn.classList.add("is-active");
-        const res = await apiEntry(btn.dataset.rw);
         const insp = $("#readerInspector");
-        if (!res.ok) return;
+        insp.innerHTML = '<div class="loading-state" role="status">正在查词…</div>';
+        const res = await apiEntry(btn.dataset.rw);
+        if (!btn.isConnected || !btn.classList.contains("is-active") || out.hidden) return;
+        if (!res.ok) {
+          insp.textContent = res.status === 429 ? "查询频繁，请稍后重试。" : res.status >= 500
+            ? "词库暂时不可用。" : `没有找到 “${btn.textContent}”。`;
+          return;
+        }
+        if (matchMedia("(max-width: 885px)").matches) insp.scrollIntoView({ block: "start" });
         const e = res.entry;
         const morph = e.morphemes?.length
           ? `<div class="morph-strip" style="margin:10px 0">${e.morphemes
@@ -1382,9 +1560,10 @@
           ${morph}
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
             <button type="button" class="primary-btn" data-lookup="${esc(e.headword)}">查看完整词条与词族图 →</button>
-            <button type="button" class="ghost-btn" id="readerSaveBtn">收藏</button>
+            <button type="button" class="ghost-btn" id="readerSaveBtn" data-word="${esc(e.headword.toLowerCase())}">收藏</button>
           </div>`;
         bindLookupChips(insp);
+        syncBookmarks();
         $("#readerSaveBtn")?.addEventListener("click", () => toggleSaveWord(e));
       }),
     );
@@ -1396,6 +1575,24 @@
     const badge = $("#wordbookCount");
     badge.textContent = n;
     badge.hidden = n === 0;
+    syncBookmarks();
+  }
+
+  function syncBookmarks() {
+    const save = $("#saveWordBtn");
+    if (save && state.currentWord) {
+      const saved = Object.hasOwn(state.wordbook, state.currentWord.toLowerCase());
+      save.classList.toggle("is-active", saved);
+      save.setAttribute("aria-pressed", saved);
+      save.innerHTML = `<i data-lucide="${saved ? "bookmark-check" : "bookmark"}"></i>`;
+      refreshIcons();
+    }
+    const readerSave = $("#readerSaveBtn");
+    if (readerSave) {
+      const saved = Object.hasOwn(state.wordbook, readerSave.dataset.word);
+      readerSave.setAttribute("aria-pressed", saved);
+      readerSave.textContent = saved ? "已收藏" : "收藏";
+    }
   }
 
   function recordHistory(word, gloss) {
@@ -1425,7 +1622,7 @@
 
   function toggleSaveWord(entry) {
     const key = entry.headword.toLowerCase();
-    if (state.wordbook[key]) {
+    if (Object.hasOwn(state.wordbook, key)) {
       delete state.wordbook[key];
       toast(`已从生词本移除 ${entry.headword}`);
     } else {
@@ -1446,13 +1643,6 @@
     }
     saveJSON("wf.wordbook.v1", state.wordbook);
     updateWordbookBadge();
-    const btn = $("#saveWordBtn");
-    if (btn && state.currentWord?.toLowerCase() === key) {
-      const saved = !!state.wordbook[key];
-      btn.classList.toggle("is-active", saved);
-      btn.innerHTML = `<i data-lucide="${saved ? "bookmark-check" : "bookmark"}"></i>${saved ? "已收藏" : "收藏生词本"}`;
-      refreshIcons();
-    }
     if (!$("#view-wordbook").hidden) renderWordbook();
   }
 
@@ -1485,7 +1675,7 @@
 
     if (!items.length) {
       list.innerHTML =
-        '<div class="empty-state" style="grid-column:1/-1">这里还没有单词。查词后点击「收藏生词本」即可开始积累并导出 Anki 卡片。</div>';
+        '<div class="empty-state" style="grid-column:1/-1">查词时点选词头旁的书签，即可在这里复习或导出 Anki 卡片。</div>';
       return;
     }
 
@@ -1630,17 +1820,77 @@
   }
 
   /* ==================== VIEW SWITCHING ==================== */
+  // Reuse a single form so keyboard navigation and autocomplete work in both places.
+  function positionSearch() {
+    const form = $("#searchForm");
+    const tree = state.view === "tree";
+    const landing = (tree || state.view === "lookup") && $("#entryStage").hidden;
+    $("#lookupWelcome").hidden = !landing;
+    if (landing) {
+      if (!form.closest("#searchHero")) $("#searchIdeas").before(form);
+      $("#searchLabel").textContent = tree ? "词族图谱" : "英汉词族深度词典";
+      $("#searchTitle").textContent = tree ? "从一个词，探索它的词族。" : "看懂一个词，记住一整族。";
+      $("#searchDescription").textContent = tree
+        ? "输入一个单词，查看它的基础词、派生路径和同族词。"
+        : "查单词、变形词和词缀，也可以用中文反查英文。";
+      $("#starterRow").hidden = tree;
+      $("#treeStarters").hidden = !tree;
+      $(".welcome-grid").hidden = tree;
+    } else if (!form.closest(".topbar")) {
+      $(".topbar-actions").before(form);
+    }
+    $("#searchSubmit").textContent = tree ? "查词族" : "查询";
+    const compact = matchMedia("(max-width: 560px)").matches;
+    $("#searchInput").placeholder = landing
+      ? (tree ? "输入要查的单词" : compact ? "英文、中文或词缀" : "输入英文、中文或词缀")
+      : (compact ? "查词" : "查英文、中文或词缀");
+  }
+
+  function syncGraphMode() {
+    const full = state.view === "tree";
+    $("#entryStage").classList.toggle("tree-mode", full);
+    const toggle = $("#graphFull");
+    if (!toggle) return;
+    toggle.title = full ? "返回词条" : "展开图谱";
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.innerHTML = full ? '<i data-lucide="shrink"></i>' : '<i data-lucide="expand"></i>';
+    state.tree?.draw();
+  }
+
   function switchView(view) {
-    $$(".view").forEach((v) => (v.hidden = v.id !== `view-${view}`));
-    $$(".nav-tab").forEach((t) => t.classList.toggle("is-active", t.dataset.view === view));
+    const main = view === "tree" ? "lookup" : view;
+    if (main === "lookup" && state.currentEntry) {
+      const url = new URL(location.href);
+      url.hash = view === "tree" ? "tree" : "";
+      history.replaceState(null, "", url);
+    }
+    state.view = view;
+    hideSuggest();
+    positionSearch();
+    $$(".view").forEach(v => (v.hidden = v.id !== "view-" + main));
+    $$(".nav-tab").forEach(t => {
+      t.classList.toggle("is-active", t.dataset.view === view);
+      if (t.dataset.view === view) t.setAttribute("aria-current", "page");
+      else t.removeAttribute("aria-current");
+    });
+    const title = $(".nav-tab.is-active")?.firstChild.textContent.trim();
+    document.title = ((main === "lookup" && state.currentWord) || title || "查词") + " · WordFamily 词族词典";
+    if (view === "lookup" && $("#entryStage").hidden) document.title = "WordFamily · 英汉词族深度词典";
     if (view === "morphemes") renderMorphemeView();
     if (view === "wordbook") renderWordbook();
+    if (main === "lookup") syncGraphMode();
     refreshIcons();
+    window.scrollTo(0, 0);
   }
 
   /* ==================== BOOT ==================== */
   async function boot() {
-    await initDataLayer();
+    state.ready = initDataLayer();
+    state.ready.then(() => {
+      $("#collectionStats").textContent = (state.mode === "demo" ? "演示词库" : "开放核心词库") +
+        " · " + state.stats.entries.toLocaleString() + " 词头 · " + state.stats.morphemes + " 个语素";
+      if (state.view === "morphemes") renderMorphemeView();
+    });
     updateWordbookBadge();
     renderRecentChips();
     refreshIcons();
@@ -1648,13 +1898,21 @@
     // Navigation
     $$("[data-view]").forEach((el) =>
       el.addEventListener("click", (ev) => {
-        if (el.tagName === "A") ev.preventDefault();
-        switchView(el.dataset.view);
+        ev.preventDefault();
+        const view = el.dataset.view;
+        if (view === "lookup" || (view === "tree" && !state.currentEntry)) {
+          showSearch(view);
+        } else {
+          switchView(view);
+        }
       }),
     );
 
     // Theme toggle
     $("#themeToggle").addEventListener("click", () => applyTheme(isDark() ? "light" : "dark"));
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+      if (!document.documentElement.hasAttribute("data-theme")) applyTheme();
+    });
 
     // Downloads modal
     const openDl = () => ($("#downloadModal").hidden = false);
@@ -1668,18 +1926,38 @@
 
     // Search form & suggestions
     const input = $("#searchInput");
+    matchMedia("(max-width: 560px)").addEventListener("change", positionSearch);
     $("#searchForm").addEventListener("submit", (ev) => {
       ev.preventDefault();
+      if (!input.value.trim()) return input.focus();
       if (state.suggestIndex >= 0 && state.suggestItems[state.suggestIndex]) {
         const it = state.suggestItems[state.suggestIndex];
-        lookupWord(it.target || it.w);
+        submitLookup(it.target || it.w);
+      } else if (/[\u3400-\u9fff]/.test(input.value)) {
+        // Chinese queries use the reverse index, not the English entry endpoint.
+        const q = input.value;
+        hideSuggest();
+        const id = state.suggestId;
+        apiSuggest(q).then(items => {
+          if (q !== input.value || id !== state.suggestId) return;
+          if (items.length) submitLookup(items[0].target || items[0].w);
+          else toast("没有匹配的中文释义");
+        });
       } else {
-        lookupWord(input.value);
+        submitLookup(input.value);
       }
     });
-    input.addEventListener("input", () => {
-      clearTimeout(state.suggestTimer);
-      state.suggestTimer = setTimeout(() => showSuggestions(input.value), 120);
+    const promptSearch = () => {
+      hideSuggest();
+      if (input.value.trim()) state.suggestTimer = setTimeout(() => showSuggestions(input.value), 120);
+    };
+    input.addEventListener("input", promptSearch);
+    input.addEventListener("focus", () => {
+      input.select();
+      if (!input.value.trim()) promptSearch();
+    });
+    $("#searchForm").addEventListener("focusout", ev => {
+      if (ev.relatedTarget && !$("#searchForm").contains(ev.relatedTarget)) hideSuggest();
     });
     input.addEventListener("keydown", (ev) => {
       const list = $("#suggestList");
@@ -1691,10 +1969,19 @@
         ev.preventDefault();
         state.suggestIndex = Math.max(-1, state.suggestIndex - 1);
       } else if (ev.key === "Escape") {
+        ev.stopPropagation();
         hideSuggest();
         return;
       } else return;
-      $$(".suggest-item", list).forEach((el, i) => el.classList.toggle("is-selected", i === state.suggestIndex));
+      input.removeAttribute("aria-activedescendant");
+      $$(".suggest-item", list).forEach((el, i) => {
+        el.classList.toggle("is-selected", i === state.suggestIndex);
+        el.setAttribute("aria-selected", i === state.suggestIndex);
+        if (i === state.suggestIndex) {
+          input.setAttribute("aria-activedescendant", el.id);
+          el.scrollIntoView({ block: "nearest" });
+        }
+      });
     });
     document.addEventListener("click", (ev) => {
       if (!ev.target.closest("#searchForm")) hideSuggest();
@@ -1704,13 +1991,19 @@
     document.addEventListener("keydown", (ev) => {
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
         ev.preventDefault();
-        switchView("lookup");
         input.focus();
         input.select();
       } else if (ev.key === "Escape") {
-        closeDl();
-        $("#graphCard")?.classList.remove("is-fullscreen");
-      } else if (ev.key === " " && !$("#flashcardPanel").hidden && !["INPUT", "TEXTAREA", "BUTTON"].includes(document.activeElement?.tagName)) {
+        if (!$("#downloadModal").hidden) return closeDl();
+        if (document.activeElement === input || !$("#suggestList").hidden) {
+          hideSuggest();
+          input.blur();
+        }
+        else if (state.view === "tree") {
+          if ($("#entryStage").hidden) showSearch();
+          else switchView("lookup");
+        }
+      } else if (ev.key === " " && state.view === "wordbook" && !$("#flashcardPanel").hidden && !["INPUT", "TEXTAREA", "BUTTON"].includes(document.activeElement?.tagName)) {
         ev.preventDefault();
         state.flashFlipped = !state.flashFlipped;
         renderFlashcard();
@@ -1719,9 +2012,18 @@
 
     // Starter chips
     bindLookupChips($("#starterRow"));
+    bindLookupChips($("#treeStarters"));
 
     // Morpheme search
     $("#morphemeSearch").addEventListener("input", filterAndRenderMorphemeGrid);
+    $("#view-morphemes").addEventListener("click", ev => {
+      const btn = ev.target.closest("[data-part]");
+      if (!btn) return;
+      selectMorpheme(btn.dataset.part);
+      if (btn.classList.contains("m-card") || matchMedia("(max-width: 760px)").matches) {
+        $("#morphemeDetail").scrollIntoView({ block: "nearest" });
+      }
+    });
 
     // Reader controls
     $$("[data-sample]").forEach((b) =>
@@ -1734,6 +2036,7 @@
     $("#clearReaderBtn").addEventListener("click", () => {
       $("#readerInput").value = "";
       $("#readerOutput").hidden = true;
+      $("#readerInspector").innerHTML = '<div class="inspector-empty">选择英文单词，查看构词拆解与释义。</div>';
       $("#readerStats").textContent = "";
     });
 
@@ -1771,9 +2074,14 @@
       ev.target.value = "";
     });
 
-    // Deep-link initial query (?w=...)
-    const qWord = new URLSearchParams(location.search).get("w");
-    if (qWord) lookupWord(qWord, false);
+    function openLocation() {
+      const word = new URLSearchParams(location.search).get("w")?.trim();
+      const view = location.hash === "#tree" ? "tree" : "lookup";
+      if (word) lookupWord(word, { initial: true, view });
+      else showSearch(view);
+    }
+    window.addEventListener("popstate", openLocation);
+    openLocation();
   }
 
   document.addEventListener("DOMContentLoaded", boot);

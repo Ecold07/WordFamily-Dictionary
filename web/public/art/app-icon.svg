@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><title>WordFamily</title><rect width="64" height="64" rx="15" fill="#155b50"/><g transform="translate(8 9)" fill="#fffef7">
+        <path d="M23 41C19 34 10 33 3 33V12c12 6 17 14 20 29Zm2 0c4-7 13-8 20-8V12C33 18 28 26 25 41Z"/>
+        <path d="M22.9 31C21 21 13 16 9 13L8 6c9 3 15 12 14.9 25Zm2.2 0C27 21 35 16 39 13l1-7c-9 3-15 12-14.9 25Z"/>
+        <path d="M24 17c-4.7-6-4.3-10.5 0-15 4.3 4.5 4.7 9 0 15Z" fill="#ebb968"/>
+        <path d="M4 37q10-1 19 6m21-6q-10-1-19 6" fill="none" stroke="#fffef7" stroke-width="2.3" stroke-linecap="round"/>
+      </g></svg>
